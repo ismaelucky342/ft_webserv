@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/27 17:47:36 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/01 16:02:11 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -678,7 +678,7 @@ bool Server::processNextRequest(int clientSocket)
 			close(fileFd);
 			fileFd = -1;
 		}
-		HTTPResponse response = createErrorResponse(e, config, fileFd, fileSize); // Si ocurre una excepción HTTP (por ejemplo, un error de parseo de la solicitud), generamos una respuesta de error correspondiente y la enviamos al cliente. Luego tendremos que mejorarlo con las paginas de error personalizadas que nos indicara en archivo de configuracion.
+		HTTPResponse response = createErrorResponse(e, config, fileFd, fileSize); // Si ocurre una excepción HTTP (por ejemplo, un error de parseo de la solicitud), generamos una respuesta de error correspondiente y la enviamos al cliente.
 		prepareResponseForSending(client, response, fileFd, fileSize); //Preparamos la respuesta para ser enviada al cliente. Esto implica serializar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
 		std::cout << "---------Response serialized in HTTP error management:  " << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
 		if (e.getCloseConnection()) // Si la petición no se ha consumido completamente, cerramos la conexión para evitar interpretar los datos pendientes como una nueva petición.
