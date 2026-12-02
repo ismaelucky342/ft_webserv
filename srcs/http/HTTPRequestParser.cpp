@@ -273,6 +273,13 @@ size_t HTTPRequestParser::getChunkedRequestEnd(const std::string &buffer, size_t
 	}
 }
 
+/**
+ * Cleans the chunked body of an HTTP request by removing the chunk size lines and the final zero-length chunk.
+ * 
+ * rawBody: The raw chunked body string to clean.
+ * @return The cleaned body string.
+ * @throws HTTPException if the request is malformed.
+ */
 std::string HTTPRequestParser::cleanChunkedBody(const std::string& rawBody)
 {
 	std::string cleanedBody;
