@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/01 16:02:11 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/02 19:05:06 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -227,65 +227,6 @@ void Server::runLoop()
 		cleanupDisconnectedClients(); // Limpiamos los clientes desconectados del vector de pollfd (marcados con -1) para no seguir escuchando en ellos. No se eliminan en el momento del problema para no tener problemas de indices en el recorrido del vector de pollfd. Se hace al final de la vuelta del bucle para que no afecte a la iteración actual.
 	}
 }
-
-// /**
-//  * Main loop of the server that waits for events on the monitored file descriptors and handles them accordingly.
-//  */
-// void Server::runLoop()
-// {
-// 	while (true)
-// 	{
-// 		std::cout << "---- BEFORE POLL ----" << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-// 		printPollFds(); //IMP: PARA DEPURACION BORRAR LUEGO.
-// 		size_t fdsSize = _pollFds.size(); // Guardo el tamaño del vector de pollfd antes de entrar en el bucle, porque si aceptamos un nuevo cliente, el tamaño del vector aumentará y así evitamos recorrer los nuevos elementos añadidos en esta vuelta del bucle, que no tienen eventos pendientes y que podrían causar problemas.
-// 		int pollCount = poll(_pollFds.data(), fdsSize, -1); //Activamos el Poll para que empiece a escuchar los eventos. Parametros: array de pollfd, número de fds, timeout (-1 = infinito)
-// 		std::cout << "---- AFTER POLL ----" << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-// 		std::cout << "poll() returned " << pollCount << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-// 		printPollFds(); //IMP: PARA DEPURACION BORRAR LUEGO.
-
-// 		if (pollCount == -1)
-// 		{
-// 			std::cerr << "Error in poll()" << std::endl;
-// 			continue;
-// 		}
-// 		for (size_t i = 0; i < fdsSize; ++i) //Cuando ocurre un evento en cualquiera de los elementos en los que esta escuchando el poll, se sale y tenemos que recorrerlos con el bucle pasando por todos (incluso los que no tienen eventos activos en su revent.)
-// 		{
-// 			struct pollfd pfd = _pollFds[i]; // Hacemos copia local para evitar problemas de invalidacion de referencias (cuando un vector crece, puede mover toda la info a un nuevo bloque y esto invalida los punteros y referencias.) Estp puede ocurrir al aceptar nuevos clientes y añadirlos al vector. La copia local hace que como no tenemos que modificar nada de esa copia, nos evite el rpblema de la referencia.
-// 			if (pfd.fd == -1 || pfd.revents == 0) // Si el fd es -1, significa que es un elemento inválido (ya no lo estamos escuchando). Si revents es 0, significa que no hay eventos pendientes en este fd. En ambos casos, pasamos al siguiente elemento.
-// 				continue;
-// 			ServerSocket *serverSocket = getServerSocketByFd(pfd.fd);
-// 			if (serverSocket != NULL) //Si el elemento es uno de los sockets de servidor, entonces es una nueva conexion entrante y tenemos que aceptarla. Si no es un socket de servidor, entonces es un socket de cliente y tenemos que leer o escribir en el.
-// 			{
-// 				if (pfd.revents & POLLIN) // Si el elemento es el propio servidor y tiene un evento pendiente (revents != 0) y ese evento es POLLIN (una nueva conexión entrante). EL & es un and bit a bit, porque el revent se maneja por bits para cada tipo de evento. Si el revent tiene el bit de POLLIN activado, significa que hay datos para leer o una nueva conexión entrante. Por eso se hace en & con el bit del POLLIN que nos asegura que, al menos el bit del POLLIN esta activo.
-// 				{
-// 					acceptClient(*serverSocket);
-// 					continue;
-// 				}
-// 			}
-// 			if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) // Si en el socket que estamos atendiendo hay un error (POLLERR), el socket se ha cerrado (POLLHUP) o el descriptor de archivo no es válido (POLLNVAL)...
-// 			{
-// 				if (serverSocket != NULL) // Si el error ocurre en un socket de servidor, significa que hay un problema con el socket de escucha del servidor. Esto es crítico porque el servidor no podrá aceptar nuevas conexiones. En este caso, lanzamos una runtime_error para indicar que hay un error en el socket, esta llegaria al main y saldriamos del programa.
-// 					throw std::runtime_error("Error on listening socket");
-// 				disconnectClient(pfd.fd); // Si el error ocurre en un socket de cliente, desconectamos al cliente y seguimos con el bucle. Esto es importante porque si no hacemos esto, el poll se quedaria bloqueado esperando a que ocurra un evento en ese socket que ya no es valido y el servidor se quedaria colgado.
-// 				continue;
-// 			}
-// 			if (pfd.revents & POLLIN) //  El socket del cliente tiene datos disponibles para ser leídos mediante recv().
-// 			{
-// 				if (!readFromClient(pfd.fd))
-// 				{
-// 					disconnectClient(pfd.fd);
-// 					continue;
-// 				}
-// 			}
-// 			if (pfd.revents & POLLOUT) // El socket está listo para enviar datos al cliente mediante send().
-// 			{
-// 				if (!writeToClient(pfd.fd))
-// 					disconnectClient(pfd.fd);
-// 			}
-// 		}
-// 		cleanupDisconnectedClients(); // Limpiamos los clientes desconectados del vector de pollfd (marcados con -1) para no seguir escuchando en ellos. No se eliminan en el momento del problema para no tener problemas de indices en el recorrido del vector de pollfd. Se hace al final de la vuelta del bucle para que no afecte a la iteración actual.
-// 	}
-// }
 
 /**
  * Sets the event for a client socket in the poll structure.
@@ -850,7 +791,11 @@ HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *con
 	if (effectiveConfig.hasRedirect) // Si la configuración global o la location tienen un redirect, devolvemos un error 301 Moved Permanently con la cabecera Location apuntando a la nueva URL.
 		return createRedirectResponse(effectiveConfig.redirectCode, effectiveConfig.redirectTarget);
 	if (!isMethodAllowed(request, location)) // Si no se permite el método, devolvemos un error 405 Method Not Allowed.
-		throw HTTPException(METHOD_NOT_ALLOWED, false);
+	{
+		HTTPException e(METHOD_NOT_ALLOWED, false);
+		e.addHeader("Allow", getAllowedMethods(location));
+		throw e;
+	}
 	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
 		throw HTTPException(FORBIDDEN, false);
 	std::cout << "ROOT: " << effectiveConfig.root << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
@@ -906,7 +851,7 @@ HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *con
 
 /**
  * Checks if the request method is allowed for the given location. 
- * If there is no location to define the allowed methods, Only GET is allowed by default.
+ * If no location exists or no methods are explicitly configured, only GET is allowed by default.
  * If the location has defined allowed methods, it checks if the request method is in the set of allowed methods.
  * 
  * @param request The HTTP request.
@@ -989,6 +934,9 @@ HTTPResponse Server::createErrorResponse(const HTTPException &e, const Config *c
 		response = createDefaultErrorPage(statusCode);
 	if (e.getCloseConnection()) // SI es necesario cerrar la conexión, añadimos el header Connection: close a la respuesta para indicarle al cliente que cierre la conexión después de recibir la respuesta.
 		response.setHeader("Connection", "close");
+	const std::map<std::string, std::string> &headers = e.getHeaders(); // Añadimos los headers adicionales de la excepción a la respuesta. Esto es importante porque algunos errores pueden requerir headers adicionales para que el cliente los interprete correctamente.
+	for (std::map<std::string, std::string>::const_iterator it = headers.begin(); it != headers.end(); ++it)
+		response.setHeader(it->first, it->second);
 	return response;
 }
 
@@ -1128,6 +1076,33 @@ void Server::prepareResponseForSending(Client &client, const HTTPResponse &respo
 	}
 	else // Si no hay un fichero a enviar, generamos la cabecera de la respuesta con el body y lo guardamos en el buffer de envio del cliente.
 		client.getSendBuffer() = response.serialize();
+}
+
+/**
+ * Gets the allowed methods for a given location:
+ * If the location is NULL or has no allowed methods defined, it returns "GET" as the default allowed method.
+ * If the location has allowed methods defined, it returns a string containing the allowed methods, separated by commas.
+ *
+ * @param location The location for which to get the allowed methods.
+ * @return A string containing the allowed methods, separated by commas.
+ */
+std::string Server::getAllowedMethods(const Location *location) const
+{
+	if (location == NULL || !location->hasAllowedMethods())
+		return "GET";
+
+	const std::set<HTTPMethod> &allowedMethods = location->getAllowedMethods();
+	std::string result;
+
+	for (std::set<HTTPMethod>::const_iterator it = allowedMethods.begin();
+		 it != allowedMethods.end(); ++it)
+	{
+		if (!result.empty())
+			result += ", ";
+		result += HTTPMethodToString(*it);
+	}
+
+	return result;
 }
 
 /**

@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/10 12:50:27 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/17 10:52:14 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/02 16:53:31 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -14,6 +14,7 @@
 #include <iostream>
 #include <sstream>
 #include "colors.hpp"
+#include "stringUtils.hpp"
 
 /**
  * Default constructor for the HTTPResponse class.
@@ -132,7 +133,7 @@ void HTTPResponse::setStatusMessage(const std::string &message)
  */
 void HTTPResponse::setHeader(const std::string &key, const std::string &value)
 {
-	_headers[key] = value;
+	_headers[stringUtils::toLowerString(key)] = value;
 }
 
 /**

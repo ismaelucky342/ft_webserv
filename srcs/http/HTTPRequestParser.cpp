@@ -82,8 +82,7 @@ void HTTPRequestParser::parseRequestLine(HTTPRequest &request, const std::string
 	std::istringstream requestLineStream(requestLine);
 	std::string method, path, version, extra;
 
-	if (!(requestLineStream >> method >> path >>
-		  version)) // Intenta leer exactamente los tres campos de la request line. Si alguna lectura falla, el stream entra en estado de error.
+	if (!(requestLineStream >> method >> path >> version)) // Intenta leer exactamente los tres campos de la request line. Si alguna lectura falla, el stream entra en estado de error.
 		throw HTTPException(BAD_REQUEST, true);
 	if (requestLineStream >> extra) //si hay más datos en el stream, es un error
 		throw HTTPException(BAD_REQUEST, true);

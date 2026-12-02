@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/29 11:35:24 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/10/06 11:17:47 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/02 18:54:43 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -25,5 +25,6 @@ enum HTTPMethod
 };
 
 HTTPMethod stringToHTTPMethod(const std::string &method);
+std::string HTTPMethodToString(HTTPMethod method);
 
 #endif

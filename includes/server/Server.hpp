@@ -56,6 +56,7 @@ private:
 	HTTPResponse createAutoIndexResponse(const std::string &srcPath, const std::string &requestPath);
 	HTTPResponse createFileResponse(const std::string &srcPath, size_t fileSize, int &fileFd);
 	void		 prepareResponseForSending(Client &client, const HTTPResponse &response, int &fileFd, size_t fileSize);
+	std::string getAllowedMethods(const Location *location) const;
 	//Vector of server sockets handling
 	ServerSocket *getServerSocketByFd(int fd);
 	bool		 sameInterface(const std::string &interface1, const std::string &interface2) const;
