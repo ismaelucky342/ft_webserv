@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/09 14:43:42 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/09 17:06:50 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -871,6 +871,14 @@ HTTPResponse Server::handleGet(const HTTPRequest &request, const EffectiveConfig
 	}
 	throw HTTPException(FORBIDDEN, false);
 }
+
+// HTTPResponse handleDelete(const HTTPRequest &request, const EffectiveConfig &effectiveConfig)
+// {
+// 	std::string srcPath;
+
+// 	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
+// 		throw HTTPException(FORBIDDEN, false);
+// }
 
 /**
  * Checks if the request method is allowed for the given location. 
