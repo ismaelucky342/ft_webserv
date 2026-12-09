@@ -48,7 +48,7 @@ private:
 	EffectiveConfig resolveConfig(const Config *config, const Location *location) const;
 	HTTPResponse handleRequest(const HTTPRequest &request, const Config *config, int &fileFd, size_t &fileSize);
 	HTTPResponse handleGet(const HTTPRequest &request, const EffectiveConfig &effectiveConfig, int &fileFd, size_t &fileSize);
-	// HTTPResponse handleDelete(const HTTPRequest &request, const EffectiveConfig &effectiveConfig);
+	HTTPResponse handleDelete(const HTTPRequest &request, const EffectiveConfig &effectiveConfig);
 	bool isMethodAllowed(const HTTPRequest &request, const Location *location);
 	//Response handling
 	HTTPResponse createResponse(HTTPStatus statusCode, const std::string &contentType, const std::string &body);

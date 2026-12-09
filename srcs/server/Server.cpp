@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/09 17:06:50 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/09 19:02:55 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -19,6 +19,7 @@
 #include <netinet/in.h> // sockaddr_in, htons(), ntohs(), INADDR_ANY
 #include <sys/stat.h> // stat() Para obtener info de un archivo (tipo, tamaño, permisos, etc.)
 #include <dirent.h> // opendir(), readdir(), closedir() Para leer el contenido de un directorio.
+#include <cstdio> // remove() Para borrar un archivo.
 
 #include "server/Server.hpp"
 #include <arpa/inet.h> // inet_ntoa(), inet_ntop(), inet_pton(), inet_addr()
@@ -775,8 +776,6 @@ EffectiveConfig Server::resolveConfig(const Config *config, const Location *loca
  */
 HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *config, int &fileFd, size_t &fileSize)
 {
-	// std::string srcPath;
-	// struct stat fileInfo;
 	fileFd = -1;
 	fileSize = 0;
 	const Location *location = config->findLocation(request.getPath());
@@ -796,11 +795,10 @@ HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *con
 		e.addHeader("Allow", getAllowedMethods(location));
 		throw e;
 	}
-
 	if (request.getMethod() == GET)
 		return handleGet(request, effectiveConfig, fileFd, fileSize);
-	// if (request.getMethod() == DELETE)
-	// 	return handleDelete(request, effectiveConfig);
+	if (request.getMethod() == DELETE)
+		return handleDelete(request, effectiveConfig);
 	throw HTTPException(NOT_IMPLEMENTED, false);
 }
 
@@ -872,13 +870,46 @@ HTTPResponse Server::handleGet(const HTTPRequest &request, const EffectiveConfig
 	throw HTTPException(FORBIDDEN, false);
 }
 
-// HTTPResponse handleDelete(const HTTPRequest &request, const EffectiveConfig &effectiveConfig)
-// {
-// 	std::string srcPath;
+HTTPResponse Server::handleDelete(const HTTPRequest &request, const EffectiveConfig &effectiveConfig)
+{
+	std::string srcPath;
+	struct stat fileInfo;
 
-// 	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
-// 		throw HTTPException(FORBIDDEN, false);
-// }
+	// 1. Normalizar el path de la petición y construir la ruta juntandolo con root.
+	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
+		throw HTTPException(FORBIDDEN, false);
+	
+	// 2. Comprobar si el fichero o directorio existe y si tenemos permisos para acceder a él.
+	if (stat(srcPath.c_str(), &fileInfo) == -1) // Si stat ha dado error...
+	{
+		if (errno == ENOENT) // Si el error es que no existe el fichero o directorio, devolvemos un error 404 Not Found.
+			throw HTTPException(NOT_FOUND, false);
+		if (errno == EACCES) // Si el error es que no tenemos permisos para acceder al fichero o directorio, devolvemos un error 403 Forbidden.
+			throw HTTPException(FORBIDDEN, false);
+		throw HTTPException(INTERNAL_SERVER_ERROR, false); // Si el error es otro, devolvemos un error 500 Internal Server Error.
+	}
+	// 3. Si no es un fichero regular, devolvemos un error 403 Forbidden. No se permite eliminar directorios.
+	if (!S_ISREG(fileInfo.st_mode))
+		throw HTTPException(FORBIDDEN, false);
+	
+	// 4. Intenrar eliminar el archivo.
+	if (std::remove(srcPath.c_str()) != 0)
+	{
+		if (errno == ENOENT) // Si no existe el fichero, devolvemos un error 404 Not Found.
+			throw HTTPException(NOT_FOUND, false);
+		// Si no tenemos permisos suficientes para eliminar el fichero (EACCES),
+		// si el sistema prohíbe la operación por alguna restricción (EPERM),
+		// o si el sistema de archivos está montado en modo de solo lectura (EROFS),
+		// devolvemos un error 403 Forbidden.
+		if (errno == EACCES || errno == EPERM || errno == EROFS) // IMPORTANTE: Podemos usar errno porque no es sobre una accion read o write que estan prohibidas por el subject.
+			throw HTTPException(FORBIDDEN, false);
+		throw HTTPException(INTERNAL_SERVER_ERROR, false);
+	}
+	HTTPResponse response;
+	response.setStatusCode(NO_CONTENT);
+	response.setStatusMessage(getStatusMessage(NO_CONTENT));
+	return response;
+}
 
 /**
  * Checks if the request method is allowed for the given location. 
@@ -950,6 +981,8 @@ HTTPResponse Server::createErrorResponse(const HTTPException &e, const Config *c
 			try
 			{
 				response = createFileResponse(errorPagePath, fileSize, fileFd); //creamos la respuesta con el fichero de error a enviar y devolvemos la respuesta. La función createFileResponse se encargará de abrir el fichero y devolver el file descriptor del mismo en fileFd para poder tenerlo fuera de la funcion.
+				response.setStatusCode(statusCode);
+				response.setStatusMessage(getStatusMessage(statusCode));
 			}
 			catch (const HTTPException &) // Si ocurre un error al abrir el archivo de error personalizado, usamos la página de error predeterminada, dejando los valores de fileFd y fileSize en -1 y 0 respectivamente para indicar que no hay archivo a enviar.
 			{
