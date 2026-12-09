@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/02 19:05:06 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/09 14:43:42 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -775,8 +775,8 @@ EffectiveConfig Server::resolveConfig(const Config *config, const Location *loca
  */
 HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *config, int &fileFd, size_t &fileSize)
 {
-	std::string srcPath;
-	struct stat fileInfo;
+	// std::string srcPath;
+	// struct stat fileInfo;
 	fileFd = -1;
 	fileSize = 0;
 	const Location *location = config->findLocation(request.getPath());
@@ -796,6 +796,29 @@ HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *con
 		e.addHeader("Allow", getAllowedMethods(location));
 		throw e;
 	}
+
+	if (request.getMethod() == GET)
+		return handleGet(request, effectiveConfig, fileFd, fileSize);
+	// if (request.getMethod() == DELETE)
+	// 	return handleDelete(request, effectiveConfig);
+	throw HTTPException(NOT_IMPLEMENTED, false);
+}
+
+/**
+ * Handles a GET request.
+ * 
+ * @param request The HTTP request.
+ * @param effectiveConfig The effective configuration.
+ * @param fileFd The file descriptor of the file to be sent.
+ * @param fileSize The size of the file to be sent.
+ * @return The HTTP response.
+ */
+HTTPResponse Server::handleGet(const HTTPRequest &request, const EffectiveConfig &effectiveConfig, int &fileFd, size_t &fileSize)
+{
+	std::string srcPath;
+	struct stat fileInfo;
+
+	std::cout << MAGENTA << "Handling GET request for path: " << request.getPath() << RESET << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
 	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
 		throw HTTPException(FORBIDDEN, false);
 	std::cout << "ROOT: " << effectiveConfig.root << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
