@@ -48,21 +48,6 @@ HTTPRequestParser::~HTTPRequestParser()
 }
 
 /**
- * Parses the raw HTTP request string and returns an HTTPRequest object.
- * 
- * rawRequest: The raw HTTP request string to parse.
- * @return An HTTPRequest object initialized with the parsed values.
- */
-HTTPRequest HTTPRequestParser::parse(const std::string &rawRequest)
-{
-	HTTPRequest request;
-	parseRequestLine(request, rawRequest);
-	parseHeaders(request, rawRequest);
-	//IMP: Implement parseBody methods to handle headers and body parsing. No hace falta porque se asigna directamente.
-	return request;
-}
-
-/**
  * Parses the request line of the HTTP request.
  * 
  * request: The HTTPRequest object to populate.
@@ -116,7 +101,8 @@ void HTTPRequestParser::parseHeaders(HTTPRequest &request, const std::string &ra
 		if (!headerLine.empty() && headerLine[headerLine.size() - 1] == '\r') // Asi que sin no esta vacio y el ultimo caracter es '\r', lo eliminamos.
 			headerLine.erase(headerLine.size() - 1); //erase elimina el caracter en la posicion indicada, que es la ultima posicion del string.
 
-		parseHeaderLine(headerLine, key, value); //IMPORTANTE hacer la comprobacion de headers repetidas
+		parseHeaderLine(headerLine, key, value);
+		handleDuplicateHeader(request, key, value); // Si el header ya existe, lo concatenamos con una coma y un espacio (o con un ';' en el caso de la cabecera 'Cookie'), En caso de que sea un header que no se puede repetir (como Host, Content-Length, Transfer-Encoding), lanzamos una excepcióncomo indica la RFC 7230.
 		request.setHeader(stringUtils::toLowerString(key), value);
 	}
 	request.setHeadersParsed(true); // Marcamos que los headers han sido parseados correctamente.
@@ -241,6 +227,33 @@ bool HTTPRequestParser::isValidHeaderValue(const std::string &value)
 			return false;
 	}
 	return true;
+}
+
+/**
+ * Handles duplicate headers in the HTTP request.
+ * If the header already exists, it concatenates the new value with the existing one, separated by a comma (or a semicolon for cookies).
+ * If the header is not allowed to be repeated (like Host, Content-Length, Transfer-Encoding), it throws an HTTPException.
+ *
+ * request: The HTTPRequest object to update.
+ * key: The header name.
+ * value: The header value. It will be updated if the header already exists.
+ */
+void HTTPRequestParser::handleDuplicateHeader(HTTPRequest &request, const std::string &key, std::string &value)
+{
+	std::string lowerKey = stringUtils::toLowerString(key);
+
+if (request.hasHeader(lowerKey)) // Si el header ya existe...
+{
+	// Si es un header que no se puede repetir, lanzamos una excepción indicando que la petición es incorrecta.
+	if (lowerKey == "host" ||
+		lowerKey == "content-length" ||
+		lowerKey == "transfer-encoding")
+		throw HTTPException(BAD_REQUEST, true);
+
+	// Si es un header que se puede repetir, concatenamos los valores con una coma (o un punto y coma para el caso de cookies) y actualizamos el valor del header en la petición.
+	std::string separator = (lowerKey == "cookie") ? "; " : ", ";
+	value = request.getHeader(lowerKey) + separator + value;
+}
 }
 
 /**
@@ -407,7 +420,7 @@ void HTTPRequestParser::parseHeaderLine(const std::string &headerLine, std::stri
 		value = headerLine.substr(colonPos + 1);
 		if (!isValidHeaderValue(value))
 			throw HTTPException(BAD_REQUEST, true);
-			
+
 		// Quitamos espacios y tabs del principio del valor
 		size_t start = value.find_first_not_of(" \t");
 		if (start != std::string::npos) // Si hay al menos un caracter que no sea espacio o tab, eliminamos los espacios y tabs del principio.
