@@ -200,6 +200,32 @@ size_t HTTPRequestParser::getHeadersEnd(const std::string &buffer)
 }
 
 /**
+ * Checks if a header name is valid, according to the token HTTP specification.
+ * It allows alphanumeric characters and the following special characters: !#$%&'*+-.^_`|~
+ *
+ * name: The header name to check.
+ * @return true if the header name is valid, false otherwise.
+ */
+bool HTTPRequestParser::isValidHeaderName(const std::string &name)
+{
+	if (name.empty())
+		return false;
+
+	std::string validChars = "!#$%&'*+-.^_`|~";
+	for (size_t i = 0; i < name.size(); ++i)
+	{
+		char c = name[i];
+		// Si no esta entre A-Z, a-z, 0-9 o no esta en los caracteres especiales permitidos, devolvemos false.
+		if (!((c >= 'A' && c <= 'Z') ||
+			  (c >= 'a' && c <= 'z') ||
+			  (c >= '0' && c <= '9') ||
+			  validChars.find(c) != std::string::npos))
+			return false;
+	}
+	return true;
+}
+
+/**
  * Gets the position of the end of a HTTP request based on the body start and header content-length.
  * 
  * buffer: The buffer containing the raw HTTP request string.
@@ -350,14 +376,14 @@ void HTTPRequestParser::parseVersion(HTTPRequest &request, const std::string &ve
  * key: The key of the header.
  * value: The value of the header.
  */
-void HTTPRequestParser::parseHeaderLine(std::string &headerLine, std::string &key, std::string &value)
+void HTTPRequestParser::parseHeaderLine(const std::string &headerLine, std::string &key, std::string &value)
 {
 	size_t colonPos = headerLine.find(':');
 		if (colonPos == std::string::npos)
 			throw HTTPException(BAD_REQUEST, true);
 
 		key = headerLine.substr(0, colonPos);
-		if (key.empty()) //IMP: quizás validar que las nombres de los header sean validos o al menos que no tengan espacios dentro? No lo se.
+		if (!isValidHeaderName(key))
 			throw HTTPException(BAD_REQUEST, true);
 		value = headerLine.substr(colonPos + 1);
 
