@@ -1,0 +1,14 @@
+curl -i http://192.168.1.89:8080/uploads/prueba.txt
+curl -i -X DELETE http://192.168.1.89:8080/uploads/prueba.txt
+curl -i -X DELETE http://192.168.1.89:8080/uploads/prueba.txt
+curl -i -X DELETE http://192.168.1.89:8080/uploads/no-existe.txt
+curl -i -X DELETE http://192.168.1.89:8080/uploads
+curl -i -X DELETE http://192.168.1.89:8080/index.html
+
+mkdir -p www/uploads/permisos
+echo "Archivo de prueba" > www/uploads/permisos/protegido.txt
+chmod 555 www/uploads/permisos
+curl -i -X DELETE http://192.168.1.89:8080/uploads/permisos/protegido.txt
+chmod u+w www/uploads/permisos
+
+curl --path-as-is -i -X DELETE http://192.168.1.89:8080/uploads/../../etc/passwd
