@@ -214,12 +214,30 @@ bool HTTPRequestParser::isValidHeaderName(const std::string &name)
 	std::string validChars = "!#$%&'*+-.^_`|~";
 	for (size_t i = 0; i < name.size(); ++i)
 	{
-		char c = name[i];
+		unsigned char c = static_cast<unsigned char>(name[i]); // Convertimos a unsigned char para evitar problemas con caracteres extendidos y comparaciones negativas.
 		// Si no esta entre A-Z, a-z, 0-9 o no esta en los caracteres especiales permitidos, devolvemos false.
 		if (!((c >= 'A' && c <= 'Z') ||
 			  (c >= 'a' && c <= 'z') ||
 			  (c >= '0' && c <= '9') ||
 			  validChars.find(c) != std::string::npos))
+			return false;
+	}
+	return true;
+}
+
+/**
+ * Checks if a header value is valid.
+ * It rejects control characters (ASCII 0-31), except tab (ASCII 9), and DEL (ASCII 127).
+ *
+ * value: The header value to check.
+ * @return true if the header value is valid, false otherwise.
+ */
+bool HTTPRequestParser::isValidHeaderValue(const std::string &value)
+{
+	for (size_t i = 0; i < value.size(); ++i)
+	{
+		unsigned char c = static_cast<unsigned char>(value[i]); // Como convertimos el valor a unsigned char, no nos encotraremos valores negativos por lo que no validamos que c >= 0. 
+		if ((c <= 31 && c != 9) || c == 127) // ASCII 127 es DEL, que también es un carácter de control. c != 9 permite el tab o '\t' (ASCII 9).
 			return false;
 	}
 	return true;
@@ -385,8 +403,11 @@ void HTTPRequestParser::parseHeaderLine(const std::string &headerLine, std::stri
 		key = headerLine.substr(0, colonPos);
 		if (!isValidHeaderName(key))
 			throw HTTPException(BAD_REQUEST, true);
-		value = headerLine.substr(colonPos + 1);
 
+		value = headerLine.substr(colonPos + 1);
+		if (!isValidHeaderValue(value))
+			throw HTTPException(BAD_REQUEST, true);
+			
 		// Quitamos espacios y tabs del principio del valor
 		size_t start = value.find_first_not_of(" \t");
 		if (start != std::string::npos) // Si hay al menos un caracter que no sea espacio o tab, eliminamos los espacios y tabs del principio.

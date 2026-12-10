@@ -20,6 +20,7 @@ public:
 	void parseNormalizedBody(HTTPRequest& request, const std::string& rawBody);
 	size_t getHeadersEnd(const std::string &buffer);
 	bool isValidHeaderName(const std::string &name);
+	bool isValidHeaderValue(const std::string &value);
 	
 	private:
 	void parseMethod(HTTPRequest &request, const std::string &method);
