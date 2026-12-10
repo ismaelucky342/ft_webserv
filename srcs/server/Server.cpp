@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/09 19:02:55 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/10 12:01:23 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -878,7 +878,9 @@ HTTPResponse Server::handleDelete(const HTTPRequest &request, const EffectiveCon
 	// 1. Normalizar el path de la petición y construir la ruta juntandolo con root.
 	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
 		throw HTTPException(FORBIDDEN, false);
-	
+	std::cout << "ROOT: " << effectiveConfig.root << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	std::cout << "PATH: " << request.getPath() << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	std::cout << "SRC: " << srcPath << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
 	// 2. Comprobar si el fichero o directorio existe y si tenemos permisos para acceder a él.
 	if (stat(srcPath.c_str(), &fileInfo) == -1) // Si stat ha dado error...
 	{
