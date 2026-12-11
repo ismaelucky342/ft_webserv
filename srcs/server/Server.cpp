@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/11 13:02:27 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/11 15:19:44 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -580,6 +580,8 @@ bool Server::processNextRequest(int clientSocket)
 		parser.parseHeaders(client.getRequest(), rawHeaders); //Parseamos los headers de la peticion y los guardamos en el objeto HTTPRequest del cliente. (los headers son un map de key-value).
 		if (client.getRequest().getVersion() == "HTTP/1.1" && !client.getRequest().hasHeader("Host")) // Si la version del protocolo es HTTP/1.1 y no hay header Host, lanzamos una excepción indicando que la petición es incorrecta. Esto es importante porque en HTTP/1.1 el header Host es obligatorio.
 			throw HTTPException(BAD_REQUEST, true);
+		if (client.getRequest().getVersion() == "HTTP/1.0" && client.getRequest().hasHeader("Transfer-Encoding")) // Si la version del protocolo es HTTP/1.0 y hay header Transfer-Encoding, lanzamos una excepción indicando que la petición es incorrecta. Esto es importante porque en HTTP/1.0 el header Transfer-Encoding no es soportado.
+			throw HTTPException(BAD_REQUEST, true);
 		config = getConfigFromHost(client.getRequest().getHeader("Host"), client.getServerSocket(), clientSocket); // CLAVE: Obtenemos el config a utilizar para esta petición, comprobando que sea válido para el host y la interfaz/puerto del socket del cliente. Comprobamos que el config sea utilizable por el cliente de la petición para no dar acceso a directorios Prohibidos.
 		if (config == NULL)
 			throw HTTPException(FORBIDDEN, true); // Si no hay un config valido para el host, devolvemos un error 403 Forbidden. Esto es importante porque si no hay un config valido, significa que el host no esta permitido y no podemos servir la peticion.
@@ -648,7 +650,6 @@ bool Server::processNextRequest(int clientSocket)
 bool Server::processChunkedBody(Client &client, const Config *config, const size_t &headersEnd, size_t &requestEnd, std::string &body)
 {
 	HTTPRequestParser parser;
-
 	if (client.getRequest().hasHeader("Content-Length")) //No se aceptan transfer-encoding y content-length a la vez, porque es una contradicción. Si el cliente envia ambos headers, devolvemos un error 400 Bad Request.
 		throw HTTPException(BAD_REQUEST, true);
 	std::string transferEncoding = stringUtils::toLowerString(client.getRequest().getHeader("Transfer-Encoding")); //Obtenemos el valor del header Transfer-Encoding y lo pasamos a minúsculas para poder compararlo con "chunked". Porque HTTP en la codificacion no diferencia entre mayusculas y minusculas en el tipo de la codificación de transferencia. Chunked sería tan válido como CHUNKED o Chunked.

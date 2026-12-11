@@ -410,21 +410,17 @@ void HTTPRequestParser::parseVersion(HTTPRequest &request, const std::string &ve
 void HTTPRequestParser::parseHeaderLine(const std::string &headerLine, std::string &key, std::string &value)
 {
 	size_t colonPos = headerLine.find(':');
-		if (colonPos == std::string::npos)
-			throw HTTPException(BAD_REQUEST, true);
+	if (colonPos == std::string::npos)
+		throw HTTPException(BAD_REQUEST, true);
 
-		key = headerLine.substr(0, colonPos);
-		if (!isValidHeaderName(key))
-			throw HTTPException(BAD_REQUEST, true);
+	key = headerLine.substr(0, colonPos);
+	if (!isValidHeaderName(key))
+		throw HTTPException(BAD_REQUEST, true);
 
-		value = headerLine.substr(colonPos + 1);
-		if (!isValidHeaderValue(value))
-			throw HTTPException(BAD_REQUEST, true);
+	value = headerLine.substr(colonPos + 1);
+	if (!isValidHeaderValue(value))
+		throw HTTPException(BAD_REQUEST, true);
 
-		// Quitamos espacios y tabs del principio del valor
-		size_t start = value.find_first_not_of(" \t");
-		if (start != std::string::npos) // Si hay al menos un caracter que no sea espacio o tab, eliminamos los espacios y tabs del principio.
-			value.erase(0, start);
-		else
-			value.clear(); // Si el valor es solo espacios, lo dejamos vacío.
+	// Quitamos espacios y tabs alrededor del valor porque la RFC 7230 indica que los espacios y tabs al principio y al final del valor de un header deben ser ignorados (por lo tanto pueden aparecer y no seria error).
+	value = stringUtils::trim(value);
 }
