@@ -396,7 +396,7 @@ void HTTPRequestParser::parseVersion(HTTPRequest &request, const std::string &ve
 {
 	//Pensar si aceptamos también HTTP/1.0, o solo HTTP/1.1.
 	if (version != "HTTP/1.1" && version != "HTTP/1.0")
-		throw HTTPException(BAD_REQUEST, true);
+		throw HTTPException(HTTP_VERSION_NOT_SUPPORTED, true);
 	request.setVersion(version);
 }
 

@@ -65,6 +65,7 @@ private:
 	ServerSocket *findServerSocket(const Listen &listen);
 	// Other private methods for server functionality can be added here
 	std::string getContentType(const std::string &path) const;
+	bool hasConnectionToken(const std::string &connection, const std::string &token);
 
 public:
 	Server(const std::vector<Config> &configs);

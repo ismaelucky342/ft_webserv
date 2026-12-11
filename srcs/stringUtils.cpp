@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/09 14:46:23 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/06 11:54:41 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/11 12:51:23 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -38,6 +38,23 @@ std::string stringUtils::toLowerString(const std::string &str)
 	std::string lowerStr = str;
 	std::transform(lowerStr.begin(), lowerStr.end(), lowerStr.begin(), stringUtils::toLowerChar);
 	return lowerStr;
+}
+
+/**
+ * Trims leading and trailing whitespace from a string.
+ * 
+ * str: The string to trim.
+ * 
+ * Returns the trimmed string.
+ */
+std::string stringUtils::trim(const std::string &str)
+{
+	size_t first = str.find_first_not_of(" \t\n\r\f\v");
+	if (first == std::string::npos)
+		return ""; // String is all whitespace
+
+	size_t last = str.find_last_not_of(" \t\n\r\f\v");
+	return str.substr(first, last - first + 1); // +1 porque substr toma la longitud, no el índice final
 }
 
 /**

@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/10 12:01:23 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/11 13:02:27 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -510,7 +510,7 @@ void Server::cleanupDisconnectedClients()
 /**
  * Sets the connection type (keep-alive or close) for a client based on the HTTP request headers.
  * If the request is HTTP/1.1, the connection is persistent by default unless "Connection: close" is specified.
- * If the request is HTTP/1.0, the connection is not persistent by default unless "Connection: keep-alive" is specified.
+ * If the request is HTTP/1.0, the connection is not persistent by default unless "Connection: keep-alive" is specified and "Connection: close" is not specified.
  * 
  * @param client The client object.
  * @param request The HTTP request object.
@@ -520,10 +520,13 @@ void Server::updateClientKeepAlive(Client &client)
 	std::string connection = client.getRequest().getHeader("Connection");
 	std::string version = client.getRequest().getVersion();
 
+	bool closeToken = hasConnectionToken(connection, "close");
+	bool keepAliveToken = hasConnectionToken(connection, "keep-alive");
+
 	if (version == "HTTP/1.1")
-		client.setKeepAlive(connection != "close"); // En HTTP/1.1, la conexión es persistente por defecto, a menos que se indique "Connection: close".
+		client.setKeepAlive(!closeToken); // En HTTP/1.1, la conexión es persistente por defecto, a menos que se indique "Connection: close". 
 	else if (version == "HTTP/1.0")
-		client.setKeepAlive(connection == "keep-alive"); // En HTTP/1.0, la conexión no es persistente por defecto, a menos que se indique "Connection: keep-alive".
+		client.setKeepAlive(keepAliveToken && !closeToken); // En HTTP/1.0, la conexión no es persistente por defecto, a menos que se indique "Connection: keep-alive" y no se indique "Connection: close", ya que "close" tiene prioridad sobre "keep-alive" si ambos están presentes.
 	else
 		throw HTTPException(HTTP_VERSION_NOT_SUPPORTED, true); // Si la versión del protocolo no es ni HTTP/1.0 ni HTTP/1.1, lanzamos una excepción indicando que la versión no es soportada.
 }
@@ -575,6 +578,8 @@ bool Server::processNextRequest(int clientSocket)
 		std::string rawHeaders = client.getRecvBuffer().substr(0, headersEnd); //Obtenemos la subcadena de los headers de a peticion, ya que hemos comprobado que hemos recibido todos los headers.
 		parser.parseRequestLine(client.getRequest(), rawHeaders); //Parseamos la request line de la peticion y la guardamos en el objeto HTTPRequest del cliente. (el método, la ruta y la versión del protocolo).
 		parser.parseHeaders(client.getRequest(), rawHeaders); //Parseamos los headers de la peticion y los guardamos en el objeto HTTPRequest del cliente. (los headers son un map de key-value).
+		if (client.getRequest().getVersion() == "HTTP/1.1" && !client.getRequest().hasHeader("Host")) // Si la version del protocolo es HTTP/1.1 y no hay header Host, lanzamos una excepción indicando que la petición es incorrecta. Esto es importante porque en HTTP/1.1 el header Host es obligatorio.
+			throw HTTPException(BAD_REQUEST, true);
 		config = getConfigFromHost(client.getRequest().getHeader("Host"), client.getServerSocket(), clientSocket); // CLAVE: Obtenemos el config a utilizar para esta petición, comprobando que sea válido para el host y la interfaz/puerto del socket del cliente. Comprobamos que el config sea utilizable por el cliente de la petición para no dar acceso a directorios Prohibidos.
 		if (config == NULL)
 			throw HTTPException(FORBIDDEN, true); // Si no hay un config valido para el host, devolvemos un error 403 Forbidden. Esto es importante porque si no hay un config valido, significa que el host no esta permitido y no podemos servir la peticion.
@@ -1268,4 +1273,32 @@ std::string Server::getContentType(const std::string &path) const
 	else if (extension == "ico")
 		return "image/x-icon";
 	return "application/octet-stream"; // Default content type if no extension is found
+}
+
+/**
+ * Checks if a connection header contains a specific token.
+ * 
+ * @param connection The connection header string.
+ * @param token The token to search for.
+ * @return true if the token is found, false otherwise.
+ */
+bool Server::hasConnectionToken(const std::string &connection, const std::string &token)
+{
+	size_t start = 0;
+
+	while (start < connection.size())
+	{
+		size_t end = connection.find(',', start);
+		if (end == std::string::npos)
+			end = connection.size();
+
+		std::string current = connection.substr(start, end - start);
+		current = stringUtils::trim(current);
+
+		if (stringUtils::toLowerString(current) == token)
+			return true;
+
+		start = end + 1;
+	}
+	return false;
 }
