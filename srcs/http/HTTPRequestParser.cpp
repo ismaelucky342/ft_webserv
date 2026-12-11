@@ -383,7 +383,16 @@ void HTTPRequestParser::parsePath(HTTPRequest &request, const std::string &path)
 {
 	if (path.empty() || path[0] != '/')
 		throw HTTPException(BAD_REQUEST, true);
-	request.setPath(path);
+	// La URI puede traer query string ("/cgi-bin/hello.py?name=x"). La separamos
+	// para que el path sea solo la ruta del recurso y QUERY_STRING llegue al CGI.
+	size_t queryPos = path.find('?');
+	if (queryPos == std::string::npos)
+		request.setPath(path);
+	else
+	{
+		request.setPath(path.substr(0, queryPos));
+		request.setQueryString(path.substr(queryPos + 1));
+	}
 }
 
 /**

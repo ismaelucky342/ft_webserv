@@ -24,6 +24,9 @@ struct EffectiveConfig
 	bool hasRedirect;
 	HTTPStatus redirectCode;
 	std::string redirectTarget;
+	bool hasCgi;
+	std::string cgiExtension;
+	std::string cgiExecutable;
 };
 
 #endif // EFFECTIVECONFIG_HPP

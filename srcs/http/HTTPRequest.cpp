@@ -98,6 +98,16 @@ const std::string &HTTPRequest::getPath() const
 }
 
 /**
+ * Returns the query string of the request (lo que va tras el '?' en la URI).
+ *
+ * @return A reference to the query string.
+ */
+const std::string &HTTPRequest::getQueryString() const
+{
+	return _queryString;
+}
+
+/**
  * Returns the HTTP version of the request.
  * 
  * @return A reference to the HTTP version string.
@@ -220,6 +230,16 @@ void HTTPRequest::setMethod(HTTPMethod method)
 void HTTPRequest::setPath(const std::string &path)
 {
 	_path = path;
+}
+
+/**
+ * Sets the query string of the request.
+ *
+ * queryString: The query string to set.
+ */
+void HTTPRequest::setQueryString(const std::string &queryString)
+{
+	_queryString = queryString;
 }
 
 /**

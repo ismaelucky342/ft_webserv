@@ -14,12 +14,14 @@
 #include "server/Client.hpp"
 #include "server/ServerSocket.hpp"
 #include "config/EffectiveConfig.hpp"
+#include "cgi/CgiHandler.hpp"
 class Server
 {
 private:
 	std::vector<ServerSocket> _serverSockets;
 	std::vector<struct pollfd> _pollFds;
 	std::map<int, Client> _clients;
+	std::map<int, CgiHandler *> _cgiHandlers; // fd del cliente -> CGI en curso
 	HTTPRequestParser _parser;
 
 	Server(const Server &other); // Lo ponemos en privado para que no se pueda usar, ya que no tiene sentido tener dos servers con los mismos fds y la misma configuracion. Si se quiere duplicar un server hay que crear uno nuevo con el constructor de copia, que no copia los fds ni la configuracion, sino que crea un nuevo server con la misma configuracion.
@@ -50,6 +52,19 @@ private:
 	HTTPResponse handleGet(const HTTPRequest &request, const EffectiveConfig &effectiveConfig, int &fileFd, size_t &fileSize);
 	HTTPResponse handleDelete(const HTTPRequest &request, const EffectiveConfig &effectiveConfig);
 	bool isMethodAllowed(const HTTPRequest &request, const Location *location);
+	//CGI handling
+	bool tryStartCgi(Client &client, const Config *config);
+	CgiHandler *getCgiByFd(int fd, int &clientFd, bool &isStdin);
+	void handleCgiEvent(int fd, short revents, int clientFd, bool isStdin);
+	void finishCgi(int clientFd);
+	void failCgi(int clientFd, HTTPStatus status);
+	void cleanupCgi(int clientFd);
+	void checkCgiTimeouts();
+	void addPollFd(int fd, short events);
+	void removePollFd(int fd);
+	HTTPResponse buildCgiResponse(CgiHandler &cgi);
+	std::string getPeerAddress(int clientSocket) const;
+	size_t findCgiExtension(const std::string &path, const std::string &extension) const;
 	//Response handling
 	HTTPResponse createResponse(HTTPStatus statusCode, const std::string &contentType, const std::string &body);
 	HTTPResponse createErrorResponse(const HTTPException &e, const Config *config, int &fileFd, size_t &fileSize);
