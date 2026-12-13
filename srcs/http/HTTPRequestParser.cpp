@@ -101,6 +101,9 @@ void HTTPRequestParser::parseHeaders(HTTPRequest &request, const std::string &ra
 		if (!headerLine.empty() && headerLine[headerLine.size() - 1] == '\r') // Asi que sin no esta vacio y el ultimo caracter es '\r', lo eliminamos.
 			headerLine.erase(headerLine.size() - 1); //erase elimina el caracter en la posicion indicada, que es la ultima posicion del string.
 
+		// Rechazar obsolete line folding (obs-fold). El line folding es cuando un header se divide en varias lineas, y las lineas siguientes empiezan con un espacio o tabulador. Esto es obsoleto segun la RFC 7230, y no lo soportamos.
+		if (!headerLine.empty() && (headerLine[0] == ' ' || headerLine[0] == '\t'))
+			throw HTTPException(BAD_REQUEST, true);
 		parseHeaderLine(headerLine, key, value);
 		handleDuplicateHeader(request, key, value); // Si el header ya existe, lo concatenamos con una coma y un espacio (o con un ';' en el caso de la cabecera 'Cookie'), En caso de que sea un header que no se puede repetir (como Host, Content-Length, Transfer-Encoding), lanzamos una excepcióncomo indica la RFC 7230.
 		request.setHeader(stringUtils::toLowerString(key), value);
