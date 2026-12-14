@@ -108,6 +108,9 @@ Server::Server(const std::vector<Config> &configs)
 Server::~Server()
 {
 	std::cout << BOLD_RED << "Server destructor called" << RESET << std::endl;
+	for (std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin(); it != _cgiHandlers.end(); ++it)
+		delete it->second; // El destructor de CgiHandler mata al hijo si sigue vivo y cierra sus fds.
+	_cgiHandlers.clear();
 	for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it)
 		close(it->first); // Cerramos el socket del cliente antes de eliminar el objeto Client.
 	_clients.clear(); // Limpiamos el map de clientes. No es estrictamente necesario porque el map se destruye al salir del destructor, pero es una buena práctica para dejar claro que estamos liberando recursos.
@@ -177,7 +180,16 @@ void Server::runLoop()
 			if (pfd.fd == -1 || pfd.revents == 0) // Si el fd es -1, significa que es un elemento inválido (ya no lo estamos escuchando). Si revents es 0, significa que no hay eventos pendientes en este fd. En ambos casos, pasamos al siguiente elemento.
 				continue;
 			ServerSocket *serverSocket = getServerSocketByFd(pfd.fd);
-			// 1. POLLNVAL: el fd ya no existe, no hay que hacer close().
+			// 1. Fds de un CGI en curso (stdin/stdout del proceso hijo).
+			int cgiClientFd = -1;
+			bool cgiStdin = false;
+			CgiHandler *cgi = getCgiByFd(pfd.fd, cgiClientFd, cgiStdin);
+			if (cgi != NULL)
+			{
+				handleCgiEvent(pfd.fd, pfd.revents, cgiClientFd, cgiStdin);
+				continue;
+			}
+			// 2. POLLNVAL: el fd ya no existe, no hay que hacer close().
 			if (pfd.revents & POLLNVAL)
 			{
 				if (serverSocket != NULL) // Si el error ocurre en un socket de escucha.
@@ -186,7 +198,7 @@ void Server::runLoop()
 				disconnectClient(i, false);
 				continue;
 			}
-			// 2. Sockets de escucha.
+			// 3. Sockets de escucha.
 			if (serverSocket != NULL) //Si el elemento es uno de los sockets de servidor ( tambien llamado socket de escucha), entonces es una nueva conexion entrante y tenemos que aceptarla. Si no es un socket de servidor, entonces es un socket de cliente y tenemos que leer o escribir en el.
 			{
 				if (pfd.revents & POLLIN) // Si el elemento es el propio servidor y tiene un evento pendiente (revents != 0) y ese evento es POLLIN (una nueva conexión entrante). EL & es un and bit a bit, porque el revent se maneja por bits para cada tipo de evento. Si el revent tiene el bit de POLLIN activado, significa que hay datos para leer o una nueva conexión entrante. Por eso se hace en & con el bit del POLLIN que nos asegura que, al menos el bit del POLLIN esta activo.
@@ -195,14 +207,14 @@ void Server::runLoop()
 					throw std::runtime_error("Error on listening socket");
 				continue;
 			}
-			// 3. Error en cliente: no hay nada que rescatar.
+			// 4. Error en cliente: no hay nada que rescatar.
 			if (pfd.revents & POLLERR)
 			{
 				disconnectClient(i, true);
 				continue;
 			}
 
-			// 4. Lectura. Se hace antes de mirar POLLHUP por si quedan datos pendientes.
+			// 5. Lectura. Se hace antes de mirar POLLHUP por si quedan datos pendientes.
 			if (pfd.revents & POLLIN) //  El socket del cliente tiene datos disponibles para ser leídos mediante recv().
 			{
 				if (!readFromClient(pfd.fd))
@@ -211,13 +223,13 @@ void Server::runLoop()
 					continue;
 				}
 			}
-			// 5. POLLHUP en un socket de cliente: ya no podemos responderle.
+			// 6. POLLHUP en un socket de cliente: ya no podemos responderle.
 			if (pfd.revents & POLLHUP)
 			{
 				disconnectClient(i, true);
 				continue;
 			}
-			// 6. Escritura (solo llega si el cliente sigue vivo).
+			// 7. Escritura (solo llega si el cliente sigue vivo).
 			if (pfd.revents & POLLOUT)
 			{
 				if (!writeToClient(pfd.fd))
@@ -225,6 +237,7 @@ void Server::runLoop()
 			}
 		}
 		checkClientTimeouts(); // desconecta clientes inactivos (usa removeClient).
+		checkCgiTimeouts(); // mata los CGI que superen el timeout y responde 504 al cliente.
 		cleanupDisconnectedClients(); // Limpiamos los clientes desconectados del vector de pollfd (marcados con -1) para no seguir escuchando en ellos. No se eliminan en el momento del problema para no tener problemas de indices en el recorrido del vector de pollfd. Se hace al final de la vuelta del bucle para que no afecte a la iteración actual.
 	}
 }
@@ -352,7 +365,11 @@ bool Server::readFromClient(int clientSocket)
 	std::cout << "Request received: "; std::cout.write(buffer, bytes); std::cout << std::endl; //Linea para mostrar por pantalla la peticion y poder entenderla. IMP: luego podemos quitarla.
 	client.getRecvBuffer().append(buffer, bytes); //Añadimos lo que hemos leido al buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 
-	processNextRequest(clientSocket);
+	// Si este cliente tiene un CGI en curso, seguimos acumulando datos (para no
+	// dejarlos en el socket y evitar un busy loop con POLLIN) pero no procesamos
+	// otra peticion hasta que el CGI termine y su respuesta se haya enviado.
+	if (_cgiHandlers.find(clientSocket) == _cgiHandlers.end())
+		processNextRequest(clientSocket);
 	return true;
 }
 
@@ -468,6 +485,8 @@ void Server::disconnectClient(size_t index, bool doClose)
 	if (doClose)
 		close(fd);
 	_pollFds[index].fd = -1;
+
+	cleanupCgi(fd); // Si este cliente tenia un CGI en curso, lo matamos y limpiamos sus fds del poll.
 
 	std::map<int, Client>::iterator it = _clients.find(fd);
 	if (it != _clients.end())
@@ -614,6 +633,9 @@ bool Server::processNextRequest(int clientSocket)
 		client.getRequest().print(); // IMP LUEGO BORRRAR:Mostramos por pantalla los datos parseados de la peticion para poder entenderla. Esto es importante para depurar y entender mejor la peticion que nos envia el cliente.
 		updateClientKeepAlive(client); // Establecemos si la conexión es persistente o no según los headers de la petición y la versión del protocolo.
 
+		if (tryStartCgi(client, config)) // Si la petición va dirigida a un CGI, arrancamos el proceso y dejamos la respuesta pendiente hasta que termine (se gestiona en el poll).
+			return true;
+
 		HTTPResponse response = handleRequest(client.getRequest(), config, fileFd, fileSize); //Manejamos la peticion y generamos la respuesta correspondiente. Esto implica leer el fichero solicitado, generar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
 		prepareResponseForSending(client, response, fileFd, fileSize); //Preparamos la respuesta para ser enviada al cliente. Esto implica serializar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
 		std::cout << "---------Response serialized:" << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
@@ -753,6 +775,7 @@ EffectiveConfig Server::resolveConfig(const Config *config, const Location *loca
 		effective.redirectCode = config->getRedirectCode();
 		effective.redirectTarget = config->getRedirectTarget();
 	}	
+	effective.hasCgi = false;
 	if (location != NULL)
 	{
 		if (location->hasRoot())
@@ -766,6 +789,12 @@ EffectiveConfig Server::resolveConfig(const Config *config, const Location *loca
 			effective.hasRedirect = true;
 			effective.redirectCode = location->getRedirectCode();
 			effective.redirectTarget = location->getRedirectTarget();
+		}
+		if (location->hasCgi())
+		{
+			effective.hasCgi = true;
+			effective.cgiExtension = location->getCgiExtension();
+			effective.cgiExecutable = location->getCgiExecutable();
 		}
 	}
 	return effective;
@@ -1175,6 +1204,374 @@ std::string Server::getAllowedMethods(const Location *location) const
 	}
 
 	return result;
+}
+
+/**
+ * Comprueba si la peticion se dirige a un CGI y, si es asi, lo arranca.
+ * La respuesta no se genera aqui: el CGI queda pendiente en _cgiHandlers y el
+ * runLoop() lo vigila con poll() hasta que termine (asi el servidor nunca se
+ * bloquea esperando al script).
+ *
+ * @param client El cliente de la peticion (su HTTPRequest ya esta parseada).
+ * @param config La configuracion valida para este cliente.
+ * @return true si se ha arrancado un CGI (la respuesta queda pendiente),
+ *         false si la peticion no es CGI y debe seguir el flujo normal.
+ * @throws HTTPException para los errores previos al arranque (404, 403, 405...).
+ */
+bool Server::tryStartCgi(Client &client, const Config *config)
+{
+	const HTTPRequest &request = client.getRequest();
+	const Location *location = config->findLocation(request.getPath());
+
+	if (location == NULL || !location->hasCgi())
+		return false;
+
+	EffectiveConfig effectiveConfig = resolveConfig(config, location);
+	if (effectiveConfig.cgiExtension.empty())
+		return false;
+
+	if (!isMethodAllowed(request, location))
+	{
+		HTTPException e(METHOD_NOT_ALLOWED, false);
+		e.addHeader("Allow", getAllowedMethods(location));
+		throw e;
+	}
+
+	// La extension puede ir seguida de PATH_INFO: /cgi-bin/hello.py/extra
+	size_t extPos = findCgiExtension(request.getPath(), effectiveConfig.cgiExtension);
+	if (extPos == std::string::npos)
+		return false; // La location admite CGI pero este recurso no es un script: GET normal.
+
+	std::string scriptUrl = request.getPath().substr(0, extPos + effectiveConfig.cgiExtension.size());
+	std::string pathInfo = request.getPath().substr(extPos + effectiveConfig.cgiExtension.size());
+
+	std::string scriptPath;
+	if (!pathUtils::normalizePath(effectiveConfig.root, scriptUrl, scriptPath))
+		throw HTTPException(FORBIDDEN, false);
+
+	struct stat fileInfo;
+	if (stat(scriptPath.c_str(), &fileInfo) == -1)
+	{
+		if (errno == ENOENT)
+			throw HTTPException(NOT_FOUND, false);
+		if (errno == EACCES)
+			throw HTTPException(FORBIDDEN, false);
+		throw HTTPException(INTERNAL_SERVER_ERROR, false);
+	}
+	if (!S_ISREG(fileInfo.st_mode)) // Solo ejecutamos ficheros regulares, nunca directorios.
+		throw HTTPException(FORBIDDEN, false);
+
+	CgiHandler::Request cgiRequest;
+	cgiRequest.method = HTTPMethodToString(request.getMethod());
+	cgiRequest.scriptPath = scriptPath;
+	cgiRequest.scriptName = scriptUrl;
+	cgiRequest.pathInfo = pathInfo;
+	cgiRequest.queryString = request.getQueryString();
+	cgiRequest.serverProtocol = request.getVersion();
+	cgiRequest.remoteAddr = getPeerAddress(client.getFd());
+	cgiRequest.contentType = request.getHeader("Content-Type");
+	cgiRequest.body = request.getBody();
+	cgiRequest.headers = request.getHeaders();
+
+	CgiHandler *cgi = new CgiHandler();
+	if (!cgi->start(cgiRequest, effectiveConfig.cgiExecutable))
+	{
+		delete cgi;
+		throw HTTPException(INTERNAL_SERVER_ERROR, true);
+	}
+
+	_cgiHandlers[client.getFd()] = cgi;
+	if (cgi->getStdinFd() != -1)
+		addPollFd(cgi->getStdinFd(), POLLOUT); // En GET no hay body y stdin ya se ha cerrado.
+	if (cgi->getStdoutFd() != -1)
+		addPollFd(cgi->getStdoutFd(), POLLIN);
+	return true;
+}
+
+/**
+ * Busca la extension CGI dentro del path de la peticion.
+ * Solo la acepta si termina el path o va seguida de '/', para poder
+ * distinguirla de un trozo de nombre y soportar PATH_INFO
+ * (ej: "/cgi-bin/hello.py/extra" -> extension valida, PATH_INFO "/extra").
+ *
+ * @param path El path de la peticion.
+ * @param extension La extension configurada (ej: ".py").
+ * @return La posicion donde empieza la extension, o std::string::npos.
+ */
+size_t Server::findCgiExtension(const std::string &path, const std::string &extension) const
+{
+	size_t pos = path.find(extension);
+	while (pos != std::string::npos)
+	{
+		size_t end = pos + extension.size();
+		if (end == path.size() || path[end] == '/')
+			return pos;
+		pos = path.find(extension, pos + 1);
+	}
+	return std::string::npos;
+}
+
+/**
+ * Obtiene la IP del cliente conectado a un socket.
+ *
+ * @param clientSocket El socket del cliente.
+ * @return La IP en texto, o cadena vacia si no se puede obtener.
+ */
+std::string Server::getPeerAddress(int clientSocket) const
+{
+	struct sockaddr_in addr;
+	socklen_t addrLen = sizeof(addr);
+	if (getpeername(clientSocket, (struct sockaddr *)&addr, &addrLen) < 0)
+		return "";
+	return inet_ntoa(addr.sin_addr);
+}
+
+/**
+ * Añade un fd al vector de poll() con los eventos indicados.
+ */
+void Server::addPollFd(int fd, short events)
+{
+	struct pollfd pfd;
+	pfd.fd = fd;
+	pfd.events = events;
+	pfd.revents = 0;
+	_pollFds.push_back(pfd);
+}
+
+/**
+ * Marca un fd como eliminado del vector de poll(). No lo borra en el acto
+ * para no invalidar indices durante el recorrido; cleanupDisconnectedClients()
+ * lo elimina al final de la vuelta del bucle.
+ */
+void Server::removePollFd(int fd)
+{
+	for (size_t i = 0; i < _pollFds.size(); ++i)
+	{
+		if (_pollFds[i].fd == fd)
+		{
+			_pollFds[i].fd = -1;
+			return;
+		}
+	}
+}
+
+/**
+ * Busca a que cliente pertenece un fd de CGI (stdin o stdout).
+ *
+ * @param fd El fd del pipe.
+ * @param clientFd Se rellena con el fd del cliente dueño del CGI.
+ * @param isStdin Se rellena a true si el fd es el stdin del CGI.
+ * @return El handler del CGI, o NULL si el fd no pertenece a ningun CGI.
+ */
+CgiHandler *Server::getCgiByFd(int fd, int &clientFd, bool &isStdin)
+{
+	for (std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin(); it != _cgiHandlers.end(); ++it)
+	{
+		if (it->second->getStdinFd() == fd)
+		{
+			clientFd = it->first;
+			isStdin = true;
+			return it->second;
+		}
+		if (it->second->getStdoutFd() == fd)
+		{
+			clientFd = it->first;
+			isStdin = false;
+			return it->second;
+		}
+	}
+	return NULL;
+}
+
+/**
+ * Gestiona un evento de poll() sobre un fd de CGI.
+ */
+void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
+{
+	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.find(clientFd);
+	if (it == _cgiHandlers.end())
+		return;
+	CgiHandler *cgi = it->second;
+
+	if (revents & POLLNVAL)
+	{
+		failCgi(clientFd, INTERNAL_SERVER_ERROR);
+		return;
+	}
+
+	if (isStdin)
+	{
+		if (revents & (POLLOUT | POLLHUP | POLLERR))
+			cgi->writeToStdin();
+		if (cgi->getStdinFd() == -1) // El body ya se ha enviado entero (o no habia body).
+			removePollFd(fd);
+		return;
+	}
+
+	if (revents & (POLLIN | POLLHUP))
+		cgi->readFromStdout();
+	if (cgi->isComplete())
+	{
+		removePollFd(fd);
+		finishCgi(clientFd);
+	}
+	else if (revents & POLLERR)
+	{
+		removePollFd(fd);
+		failCgi(clientFd, INTERNAL_SERVER_ERROR);
+	}
+}
+
+/**
+ * Construye la respuesta HTTP a partir de la salida cruda del CGI y la deja
+ * lista para enviarse al cliente.
+ */
+void Server::finishCgi(int clientFd)
+{
+	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.find(clientFd);
+	if (it == _cgiHandlers.end())
+		return;
+	CgiHandler *cgi = it->second;
+	int stdinFd = cgi->getStdinFd();
+	int stdoutFd = cgi->getStdoutFd();
+	if (stdinFd != -1)
+		removePollFd(stdinFd);
+	if (stdoutFd != -1)
+		removePollFd(stdoutFd);
+
+	bool emptyOutput = cgi->getRawOutput().empty(); // Sin salida lo mas probable es que execve fallara (script inexistente, interprete no encontrado...).
+	HTTPResponse response;
+	if (emptyOutput)
+		response = createDefaultErrorPage(INTERNAL_SERVER_ERROR);
+	else
+		response = buildCgiResponse(*cgi);
+
+	delete cgi;
+	_cgiHandlers.erase(it);
+
+	std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
+	if (clientIt == _clients.end())
+		return; // El cliente se ha desconectado mientras corria el CGI.
+	int fileFd = -1;
+	prepareResponseForSending(clientIt->second, response, fileFd, 0);
+	setPollEvent(clientFd, POLLOUT);
+}
+
+/**
+ * Responde al cliente con un error y descarta el CGI en curso.
+ */
+void Server::failCgi(int clientFd, HTTPStatus status)
+{
+	cleanupCgi(clientFd);
+
+	std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
+	if (clientIt == _clients.end())
+		return;
+	int fileFd = -1;
+	HTTPResponse response = createDefaultErrorPage(status);
+	prepareResponseForSending(clientIt->second, response, fileFd, 0);
+	setPollEvent(clientFd, POLLOUT);
+}
+
+/**
+ * Mata el CGI de un cliente (si lo hay), lo recoge y quita sus fds del poll.
+ */
+void Server::cleanupCgi(int clientFd)
+{
+	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.find(clientFd);
+	if (it == _cgiHandlers.end())
+		return;
+	CgiHandler *cgi = it->second;
+	int stdinFd = cgi->getStdinFd();
+	int stdoutFd = cgi->getStdoutFd();
+	if (stdinFd != -1)
+		removePollFd(stdinFd);
+	if (stdoutFd != -1)
+		removePollFd(stdoutFd);
+	delete cgi; // El destructor llama a terminate(): mata al hijo si sigue vivo y cierra los fds.
+	_cgiHandlers.erase(it);
+}
+
+/**
+ * Revisa todos los CGI en curso y mata los que hayan superado el timeout,
+ * respondiendo 504 Gateway Timeout al cliente.
+ */
+void Server::checkCgiTimeouts()
+{
+	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin();
+	while (it != _cgiHandlers.end())
+	{
+		int clientFd = it->first;
+		CgiHandler *cgi = it->second;
+		int stdinFd = cgi->getStdinFd(); // Los guardo antes: checkTimeout() cierra los fds si expira.
+		int stdoutFd = cgi->getStdoutFd();
+		std::map<int, CgiHandler *>::iterator current = it++;
+
+		if (!cgi->checkTimeout())
+			continue;
+
+		if (stdinFd != -1)
+			removePollFd(stdinFd);
+		if (stdoutFd != -1)
+			removePollFd(stdoutFd);
+		delete cgi;
+		_cgiHandlers.erase(current);
+
+		std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
+		if (clientIt != _clients.end())
+		{
+			int fileFd = -1;
+			HTTPResponse response = createDefaultErrorPage(GATEWAY_TIMEOUT);
+			prepareResponseForSending(clientIt->second, response, fileFd, 0);
+			setPollEvent(clientFd, POLLOUT);
+		}
+	}
+}
+
+/**
+ * Separa la salida del CGI en cabeceras + body y construye la HTTPResponse.
+ * Si el script manda "Status: NNN ..." se usa ese codigo; si no, 200 OK.
+ * El Content-Length siempre se recalcula con el body real.
+ */
+HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
+{
+	std::map<std::string, std::string> cgiHeaders;
+	std::string body;
+	CgiHandler::splitOutput(cgi.getRawOutput(), cgiHeaders, body);
+
+	HTTPResponse response;
+	HTTPStatus status = OK;
+	bool hasContentType = false;
+
+	for (std::map<std::string, std::string>::const_iterator it = cgiHeaders.begin(); it != cgiHeaders.end(); ++it)
+	{
+		std::string key = stringUtils::toLowerString(it->first);
+		if (key == "status")
+		{
+			std::istringstream statusStream(it->second);
+			int code = 0;
+			statusStream >> code;
+			if (code >= 100 && code <= 599)
+				status = static_cast<HTTPStatus>(code);
+			continue;
+		}
+		if (key == "content-type")
+			hasContentType = true;
+		if (key == "content-length") // No nos fiamos del que diga el script: lo recalculamos.
+			continue;
+		response.setHeader(it->first, it->second);
+	}
+
+	response.setStatusCode(status);
+	response.setStatusMessage(getStatusMessage(status));
+	if (!hasContentType)
+		response.setHeader("Content-Type", "text/html");
+
+	std::ostringstream lengthStream;
+	lengthStream << body.size();
+	response.setHeader("Content-Length", lengthStream.str());
+	response.setBody(body);
+	return response;
 }
 
 /**

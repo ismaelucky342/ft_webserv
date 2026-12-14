@@ -48,6 +48,7 @@ public:
 	{
 		std::string method;						  // GET, POST, DELETE...
 		std::string scriptPath;					  // ruta absoluta o relativa al script en disco
+		std::string scriptName;					  // ruta URL del script (SCRIPT_NAME); si viene vacia uso scriptPath
 		std::string pathInfo;						  // parte de la URL despues del script
 		std::string queryString;					  // lo que va tras el '?'
 		std::string serverProtocol;				  // "HTTP/1.1"; si viene vacio asumo ese valor

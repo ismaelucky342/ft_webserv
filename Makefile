@@ -42,6 +42,7 @@ SRC_FILES	=	main.cpp \
 				http/HTTPResponse.cpp \
 				http/HTTPStatus.cpp \
 				http/HTTPMethods.cpp \
+				cgi/CgiHandler.cpp \
 
 OBJ_FILES	=	$(SRC_FILES:.cpp=.o)
 

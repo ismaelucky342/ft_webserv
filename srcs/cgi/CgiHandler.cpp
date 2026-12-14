@@ -1,4 +1,4 @@
-#include "CgiHandler.hpp"
+#include "cgi/CgiHandler.hpp"
 
 #include <unistd.h>
 #include <signal.h>
@@ -288,7 +288,7 @@ std::vector<std::string> CgiHandler::buildEnv(const Request &request) const
 	env.push_back("SERVER_PROTOCOL=" + (request.serverProtocol.empty() ? std::string("HTTP/1.1")
 																		: request.serverProtocol));
 	env.push_back("REQUEST_METHOD=" + request.method);
-	env.push_back("SCRIPT_NAME=" + request.scriptPath);
+	env.push_back("SCRIPT_NAME=" + (request.scriptName.empty() ? request.scriptPath : request.scriptName));
 	env.push_back("PATH_INFO=" + request.pathInfo);
 	env.push_back("QUERY_STRING=" + request.queryString);
 	env.push_back("REMOTE_ADDR=" + request.remoteAddr);

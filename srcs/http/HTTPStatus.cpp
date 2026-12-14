@@ -52,6 +52,8 @@ std::string getStatusMessage(HTTPStatus status)
 		return "Not Implemented";
 	case SERVICE_UNAVAILABLE:
 		return "Service Unavailable";
+	case GATEWAY_TIMEOUT:
+		return "Gateway Timeout";
 	case HTTP_VERSION_NOT_SUPPORTED:
 		return "HTTP Version Not Supported";
 	default:
@@ -91,6 +93,8 @@ std::string getErrorDescription(HTTPStatus status)
 			return "El servidor no admite la funcionalidad solicitada.";
 		case SERVICE_UNAVAILABLE:
 			return "El servidor no esta disponible temporalmente.";
+		case GATEWAY_TIMEOUT:
+			return "El servidor no ha recibido respuesta a tiempo del servicio externo.";
 		case HTTP_VERSION_NOT_SUPPORTED:
 			return "La version HTTP utilizada no esta soportada.";
 		default:
@@ -136,6 +140,8 @@ HTTPStatus stringToHTTPStatus(const std::string &statusString)
 		return NOT_IMPLEMENTED;
 	else if (statusString == "503")
 		return SERVICE_UNAVAILABLE;
+	else if (statusString == "504")
+		return GATEWAY_TIMEOUT;
 	else if (statusString == "505")
 		return HTTP_VERSION_NOT_SUPPORTED;
 	throw std::runtime_error("Invalid HTTP status code: " + statusString);
