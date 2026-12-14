@@ -1,0 +1,1 @@
+fichero de prueba para el CGI relative.py
