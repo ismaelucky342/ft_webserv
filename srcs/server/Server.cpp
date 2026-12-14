@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/11 15:19:44 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/14 17:10:30 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -888,7 +888,7 @@ HTTPResponse Server::handleGet(const HTTPRequest &request, const EffectiveConfig
 					if (effectiveConfig.autoindex) // Si la configuración efectiva tiene autoindex activado, generamos un listado de los ficheros del directorio y lo devolvemos como respuesta.
 						return createAutoIndexResponse(srcPath, request.getPath());
 					else
-						throw HTTPException(FORBIDDEN, false); // IMP AQUI nginx devuelve 403 Forbidden si no encuentra el index y no tiene autoindex activado.
+						throw HTTPException(NOT_FOUND, false); // IMP AQUI nginx devuelve 403 Forbidden si no encuentra el index y no tiene autoindex activado. CAMBIADO!!!! ELTESTER HA DICHO QUE DEVUELVE 404 NOT FOUND. Por lo que devolvemos un error 404 Not Found.
 				}
 				if (errno == EACCES) // Si el error es que no tenemos permisos para acceder al fichero o directorio, devolvemos un error 403 Forbidden.
 					throw HTTPException(FORBIDDEN, false);

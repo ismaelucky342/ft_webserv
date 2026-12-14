@@ -245,18 +245,18 @@ void HTTPRequestParser::handleDuplicateHeader(HTTPRequest &request, const std::s
 {
 	std::string lowerKey = stringUtils::toLowerString(key);
 
-if (request.hasHeader(lowerKey)) // Si el header ya existe...
-{
-	// Si es un header que no se puede repetir, lanzamos una excepción indicando que la petición es incorrecta.
-	if (lowerKey == "host" ||
-		lowerKey == "content-length" ||
-		lowerKey == "transfer-encoding")
-		throw HTTPException(BAD_REQUEST, true);
+	if (request.hasHeader(lowerKey)) // Si el header ya existe...
+	{
+		// Si es un header que no se puede repetir, lanzamos una excepción indicando que la petición es incorrecta.
+		if (lowerKey == "host" ||
+			lowerKey == "content-length" ||
+			lowerKey == "transfer-encoding")
+			throw HTTPException(BAD_REQUEST, true);
 
-	// Si es un header que se puede repetir, concatenamos los valores con una coma (o un punto y coma para el caso de cookies) y actualizamos el valor del header en la petición.
-	std::string separator = (lowerKey == "cookie") ? "; " : ", ";
-	value = request.getHeader(lowerKey) + separator + value;
-}
+		// Si es un header que se puede repetir, concatenamos los valores con una coma (o un punto y coma para el caso de cookies) y actualizamos el valor del header en la petición.
+		std::string separator = (lowerKey == "cookie") ? "; " : ", ";
+		value = request.getHeader(lowerKey) + separator + value;
+	}
 }
 
 /**
