@@ -1,4 +1,5 @@
 #include "http/HTTPRequestParser.hpp"
+#include "debug.hpp"
 #include <iostream>
 #include <sstream>
 #include "colors.hpp"
@@ -12,7 +13,7 @@
  */
 HTTPRequestParser::HTTPRequestParser()
 {
-	std::cout << BOLD_GREEN << "HTTPRequestParser default constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPRequestParser default constructor called" << RESET << std::endl;
 }
 
 /**
@@ -23,7 +24,7 @@ HTTPRequestParser::HTTPRequestParser()
 HTTPRequestParser::HTTPRequestParser(const HTTPRequestParser &other)
 {
 	(void)other;
-	std::cout << BOLD_GREEN << "HTTPRequestParser copy constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPRequestParser copy constructor called" << RESET << std::endl;
 }
 
 /**
@@ -35,7 +36,7 @@ HTTPRequestParser::HTTPRequestParser(const HTTPRequestParser &other)
 HTTPRequestParser &HTTPRequestParser::operator=(const HTTPRequestParser &other)
 {
 	(void)other;
-	std::cout << BOLD_GREEN << "HTTPRequestParser assignment operator called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPRequestParser assignment operator called" << RESET << std::endl;
 	return *this;
 }
 
@@ -44,7 +45,7 @@ HTTPRequestParser &HTTPRequestParser::operator=(const HTTPRequestParser &other)
  */
 HTTPRequestParser::~HTTPRequestParser()
 {
-	std::cout << BOLD_RED << "HTTPRequestParser destructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_RED << "HTTPRequestParser destructor called" << RESET << std::endl;
 }
 
 /**
@@ -126,7 +127,7 @@ bool HTTPRequestParser::parseContentLengthBody(const std::string &buffer, size_t
 	requestEnd = getContentLengthRequestEnd(buffer, bodyStart, bodyLength); //Obtenemos la posición del final de la petición completa (headers + body) en el buffer de recepción del cliente.
 	if (requestEnd == std::string::npos) //Si no hemos encontrado el final de una peticion con body, salimos y esperamos a que llegue el resto de la peticion. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 	{
-		std::cout << "Request length not complete yet." << std::endl;
+		DEBUG_OUT << "Request length not complete yet." << std::endl;
 		return false;
 	}
 	body = buffer.substr(bodyStart, requestEnd - bodyStart); //Obtenemos la subcadena del body de la peticion, ya que hemos comprobado que hemos recibido todo el body.
@@ -149,7 +150,7 @@ bool HTTPRequestParser::parseChunkedBody(const std::string &buffer, size_t bodyS
 	requestEnd = getChunkedRequestEnd(buffer, bodyStart, maxBodySize); //Obtenemos la posición del final de la petición completa (headers + body) en el buffer de recepción del cliente. Aqui comprobamos que el body no supere el maxBodySize y si lo supera lanzamos una excepción indicando que la petición es demasiado grande. 
 	if (requestEnd == std::string::npos) //Si no hemos encontrado el final de una peticion con body, salimos y esperamos a que llegue el resto de la peticion. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 	{
-		std::cout << "Request chunked not complete yet." << std::endl;
+		DEBUG_OUT << "Request chunked not complete yet." << std::endl;
 		return false;
 	}
 	std::string rawBody = buffer.substr(bodyStart, requestEnd - bodyStart); //Obtenemos la subcadena del body de la peticion, ya que hemos comprobado que hemos recibido todo el body. Y lo guardamos/parseamos en el objeto HTTPRequest del cliente.
@@ -371,7 +372,7 @@ std::string HTTPRequestParser::cleanChunkedBody(const std::string& rawBody)
  */
 void HTTPRequestParser::parseMethod(HTTPRequest &request, const std::string &method)
 {
-	if (method != "GET" && method != "POST" && method != "DELETE")
+	if (method != "GET" && method != "HEAD" && method != "POST" && method != "DELETE")
 		throw HTTPException(NOT_IMPLEMENTED, true);
 	request.setMethod(stringToHTTPMethod(method));
 }

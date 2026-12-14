@@ -20,6 +20,7 @@ enum HTTPMethod
 {
 	METHOD_NONE,
 	GET,
+	HEAD,
 	POST,
 	DELETE
 };

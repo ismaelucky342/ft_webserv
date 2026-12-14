@@ -17,6 +17,7 @@
 #include <fcntl.h> // fcntl()
 
 #include "server/ServerSocket.hpp"
+#include "debug.hpp"
 #include <cstring>
 
 /**
@@ -27,7 +28,7 @@
 ServerSocket::ServerSocket(const Listen &listen)
 	: _listen(listen), _defaultConfig(NULL), _addrInfo(NULL), _serverSocketFd(-1)
 {
-	std::cout << BOLD_GREEN << "ServerSocket constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "ServerSocket constructor called" << RESET << std::endl;
 }
 
 /**
@@ -40,7 +41,7 @@ ServerSocket::ServerSocket(const Listen &listen)
 ServerSocket::ServerSocket(const ServerSocket &other)
 	: _listen(other._listen), _configs(other._configs), _defaultConfig(other._defaultConfig), _addrInfo(NULL), _serverSocketFd(-1)
 {
-	std::cout << BOLD_GREEN << "ServerSocket copy constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "ServerSocket copy constructor called" << RESET << std::endl;
 }
 
 // /**
@@ -59,7 +60,7 @@ ServerSocket::ServerSocket(const ServerSocket &other)
 // 		_addrInfo = other._addrInfo;
 // 		_serverSocketFd = other._serverSocketFd;
 // 	}
-// 	std::cout << BOLD_GREEN << "ServerSocket assignment operator called" << RESET << std::endl;
+// 	DEBUG_OUT << BOLD_GREEN << "ServerSocket assignment operator called" << RESET << std::endl;
 // 	return *this;
 // }
 
@@ -70,7 +71,7 @@ ServerSocket::~ServerSocket()
 {
 	if (_serverSocketFd != -1)
 		close(_serverSocketFd);
-	std::cout << BOLD_RED << "ServerSocket destructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_RED << "ServerSocket destructor called" << RESET << std::endl;
 }
 
 /**
@@ -118,7 +119,7 @@ void ServerSocket::freeAddressInfo()
 void ServerSocket::createSocket()
 {
 	_serverSocketFd = socket(_addrInfo->ai_family, _addrInfo->ai_socktype, _addrInfo->ai_protocol);
-	std::cout << "Socket descriptor: " << _serverSocketFd << std::endl; //IMP: Se podria borrar. solo era para debugueary entender bien el flujo de la creacion del socket.
+	DEBUG_OUT << "Socket descriptor: " << _serverSocketFd << std::endl; //IMP: Se podria borrar. solo era para debugueary entender bien el flujo de la creacion del socket.
 	if (_serverSocketFd == -1)
 	{
 		std::cerr << "Error creating socket" << std::endl;
@@ -301,12 +302,12 @@ void ServerSocket::startServerSocket()
  */
 void ServerSocket::print() const
 {
-	std::cout << BOLD_GREEN << "ServerSocket values:" << RESET << std::endl;
-	std::cout << "  Listening on port: " << _listen.getPort() << ", Interface: " << _listen.getInterface() << std::endl;
-	std::cout << "  Server socket descriptor: " << _serverSocketFd << std::endl;
-	std::cout << "  Configurations for hosts:" << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "ServerSocket values:" << RESET << std::endl;
+	DEBUG_OUT << "  Listening on port: " << _listen.getPort() << ", Interface: " << _listen.getInterface() << std::endl;
+	DEBUG_OUT << "  Server socket descriptor: " << _serverSocketFd << std::endl;
+	DEBUG_OUT << "  Configurations for hosts:" << std::endl;
 	for (std::map<std::string, const Config *>::const_iterator it = _configs.begin(); it != _configs.end(); ++it)
-		std::cout << "    Host: " << it->first << " -> " << it->second << std::endl;
-	std::cout << "  Default configuration: " << _defaultConfig << std::endl;
-	// std::cout << "  Default configuration: " << (_defaultConfig ? _defaultConfig->getServerName() : "None") << std::endl;
+		DEBUG_OUT << "    Host: " << it->first << " -> " << it->second << std::endl;
+	DEBUG_OUT << "  Default configuration: " << _defaultConfig << std::endl;
+	// DEBUG_OUT << "  Default configuration: " << (_defaultConfig ? _defaultConfig->getServerName() : "None") << std::endl;
 }

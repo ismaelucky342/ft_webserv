@@ -3,14 +3,15 @@
 /*                                                        :::      ::::::::   */
 /*   Tokenizer.cpp                                      :+:      :+:    :+:   */
 /*                                                    +:+ +:+         +:+     */
-/*   By: ide-dieg <ide-dieg@student.42madrid.com    +#+  +:+       +#+        */
+/*   By: ismherna <ismherna@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/30 06:09:30 by ide-dieg          #+#    #+#             */
-/*   Updated: 2026/07/30 06:09:35 by ide-dieg         ###   ########.fr       */
+/*   Updated: 2026/12/14 22:50:19 by ismherna         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
 #include "config/Tokenizer.hpp"
+#include "debug.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -313,7 +314,7 @@ void Tokenizer::compressSingleQuotedString(size_t &position,
 void Tokenizer::printTokens() const
 {
 	for (size_t i = 0; i < _tokens.size(); ++i)
-		std::cout	<< "Token[" << i << "]: \""
+		DEBUG_OUT	<< "Token[" << i << "]: \""
 					<< "\" (type " << _tokens[i].getType() << ") "
 					<< _tokens[i].getValue() << std::endl;
 }

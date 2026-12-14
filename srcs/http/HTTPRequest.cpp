@@ -11,6 +11,7 @@
 /* ************************************************************************** */
 
 #include "http/HTTPRequest.hpp"
+#include "debug.hpp"
 #include <iostream>
 #include "colors.hpp"
 #include "stringUtils.hpp"
@@ -20,7 +21,7 @@
  */
 HTTPRequest::HTTPRequest() :_requestLineParsed(false), _method(METHOD_NONE), _path(""), _queryString(""), _version(""), _headersParsed(false), _bodyParsed(false)
 {
-	std::cout << BOLD_GREEN << "HTTPRequest default constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPRequest default constructor called" << RESET << std::endl;
 }
 
 /**
@@ -32,7 +33,7 @@ HTTPRequest::HTTPRequest(const HTTPRequest &other)
 	: _requestLineParsed(other._requestLineParsed), _method(other._method), _path(other._path), _queryString(other._queryString), _version(other._version), _headersParsed(other._headersParsed),
 	  _headers(other._headers), _bodyParsed(other._bodyParsed), _body(other._body)
 {
-	std::cout << BOLD_GREEN << "HTTPRequest copy constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPRequest copy constructor called" << RESET << std::endl;
 }
 
 /**
@@ -55,7 +56,7 @@ HTTPRequest &HTTPRequest::operator=(const HTTPRequest &other)
 		_bodyParsed = other._bodyParsed;
 		_body = other._body;
 	}
-	std::cout << BOLD_GREEN << "HTTPRequest assignment operator called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPRequest assignment operator called" << RESET << std::endl;
 	return *this;
 }
 
@@ -64,7 +65,7 @@ HTTPRequest &HTTPRequest::operator=(const HTTPRequest &other)
  */
 HTTPRequest::~HTTPRequest()
 {
-	std::cout << BOLD_RED << "HTTPRequest destructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_RED << "HTTPRequest destructor called" << RESET << std::endl;
 }
 
 /**
@@ -278,15 +279,15 @@ void HTTPRequest::setBody(const std::string &newBody)
  */
 void HTTPRequest::print() const
 {
-	std::cout << BOLD_GREEN << "HTTPRequest values:" << RESET << std::endl;
-	std::cout << "Method: " << _method << std::endl;
-	std::cout << "Path: " << _path << std::endl;
-	// std::cout << "Query String: " << _queryString << std::endl;
-	std::cout << "Version: " << _version << std::endl;
-	std::cout << "Headers:" << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPRequest values:" << RESET << std::endl;
+	DEBUG_OUT << "Method: " << _method << std::endl;
+	DEBUG_OUT << "Path: " << _path << std::endl;
+	// DEBUG_OUT << "Query String: " << _queryString << std::endl;
+	DEBUG_OUT << "Version: " << _version << std::endl;
+	DEBUG_OUT << "Headers:" << std::endl;
 	for (std::map<std::string, std::string>::const_iterator it = _headers.begin(); it != _headers.end(); ++it)
-		std::cout << "  " << it->first << ": " << it->second << std::endl;
-	std::cout << "Body: " << _body << std::endl;
+		DEBUG_OUT << "  " << it->first << ": " << it->second << std::endl;
+	DEBUG_OUT << "Body: " << _body << std::endl;
 }
 
 /**

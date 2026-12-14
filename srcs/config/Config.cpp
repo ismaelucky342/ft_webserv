@@ -11,6 +11,7 @@
 /* ************************************************************************** */
 
 #include "config/Config.hpp"
+#include "debug.hpp"
 /**
  * Default constructor for the Config class. Initializes default values for
  * root and index, and starts without listening endpoints.
@@ -26,7 +27,7 @@ Config::Config() : _root("html/"), _index("index.html"),
 	_redirectCode(OK), _server_name(""),
 	_listens(), _clientMaxBodySize(1024L * 1024L), _locations()
 {
-	std::cout << BOLD_GREEN << "Config default constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "Config default constructor called" << RESET << std::endl;
 }
 
 /**
@@ -42,7 +43,7 @@ Config::Config(const Config &other)
 	  _errorPages(other._errorPages),
 	  _clientMaxBodySize(other._clientMaxBodySize), _locations(other._locations)
 {
-	std::cout << BOLD_GREEN << "Config copy constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "Config copy constructor called" << RESET << std::endl;
 }
 
 /**
@@ -66,7 +67,7 @@ Config &Config::operator=(const Config &other)
 		_clientMaxBodySize = other._clientMaxBodySize;
 		_locations = other._locations;
 	}
-	std::cout << BOLD_GREEN << "Config assignment operator called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "Config assignment operator called" << RESET << std::endl;
 	return *this;
 }
 
@@ -75,7 +76,7 @@ Config &Config::operator=(const Config &other)
  */
 Config::~Config()
 {
-	std::cout << BOLD_RED << "Config destructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_RED << "Config destructor called" << RESET << std::endl;
 }
 
 /**
@@ -246,32 +247,32 @@ void Config::setClientMaxBodySize(size_t clientMaxBodySize)
  */
 void Config::print() const
 {
-	std::cout << BOLD_GREEN << "Config values:" << RESET << std::endl;
-	std::cout << "  Root: " << _root << std::endl;
-	std::cout << "  Index: " << _index << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "Config values:" << RESET << std::endl;
+	DEBUG_OUT << "  Root: " << _root << std::endl;
+	DEBUG_OUT << "  Index: " << _index << std::endl;
 	if (_hasAutoindex)
-		std::cout << "  Autoindex: " << (_autoindex ? "ON" : "OFF")
+		DEBUG_OUT << "  Autoindex: " << (_autoindex ? "ON" : "OFF")
 			<< " (hasAutoindex=true)" << std::endl;
 	else
-		std::cout << "  Autoindex: <not set> (hasAutoindex=false)" << std::endl;
+		DEBUG_OUT << "  Autoindex: <not set> (hasAutoindex=false)" << std::endl;
 	if (_hasRedirect)
-		std::cout << "  Return: " << _redirectCode << " " << _redirectTarget
+		DEBUG_OUT << "  Return: " << _redirectCode << " " << _redirectTarget
 			<< " (hasRedirect=true)" << std::endl;
 	else
-		std::cout << "  Return: <not set> (hasRedirect=false)" << std::endl;
-	std::cout << "  Listens:" << std::endl;
+		DEBUG_OUT << "  Return: <not set> (hasRedirect=false)" << std::endl;
+	DEBUG_OUT << "  Listens:" << std::endl;
 	for (size_t i = 0; i < _listens.size(); ++i)
-		std::cout << "    [" << i << "] "
+		DEBUG_OUT << "    [" << i << "] "
 			<< _listens[i].getInterface() << ":"
 			<< _listens[i].getPort() << std::endl;
-	std::cout << "  Server name: " << _server_name << std::endl;
-	std::cout << "  Client max body size: "
+	DEBUG_OUT << "  Server name: " << _server_name << std::endl;
+	DEBUG_OUT << "  Client max body size: "
 		<< _clientMaxBodySize << " bytes" << std::endl;
-	std::cout << "  Error Pages:" << std::endl;
+	DEBUG_OUT << "  Error Pages:" << std::endl;
 	for (std::map<int, std::string>::const_iterator it = _errorPages.begin();
 		 it != _errorPages.end(); ++it)
-		std::cout << "    " << it->first << ": " << it->second << std::endl;
-	std::cout << "  Locations:" << std::endl;
+		DEBUG_OUT << "    " << it->first << ": " << it->second << std::endl;
+	DEBUG_OUT << "  Locations:" << std::endl;
 	for (size_t i = 0; i < _locations.size(); ++i)
 		_locations[i].print();
 }

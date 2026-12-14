@@ -1,4 +1,5 @@
 #include "server/Server.hpp"
+#include "debug.hpp"
 #include "config/Config.hpp"
 #include "config/ConfigParser.hpp"
 #include <iostream>
@@ -19,7 +20,7 @@ int main(int argc, char **argv)
 		std::vector<Config> configs = configParser.parse(argv[1]);
 		for (size_t i = 0; i < configs.size(); ++i)
 		{
-			std::cout << BOLD_GREEN << "Configuration " << i + 1 << ":" << RESET << std::endl;
+			DEBUG_OUT << BOLD_GREEN << "Configuration " << i + 1 << ":" << RESET << std::endl;
 			configs[i].print();
 		}
 

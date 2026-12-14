@@ -11,6 +11,7 @@
 /* ************************************************************************** */
 
 #include "http/HTTPResponse.hpp"
+#include "debug.hpp"
 #include <iostream>
 #include <sstream>
 #include "colors.hpp"
@@ -23,7 +24,7 @@
  */
 HTTPResponse::HTTPResponse() : _statusCode(OK), _statusMessage("OK")
 {
-	std::cout << BOLD_GREEN << "HTTPResponse default constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPResponse default constructor called" << RESET << std::endl;
 }
 
 /**
@@ -35,7 +36,7 @@ HTTPResponse::HTTPResponse(const HTTPResponse &other)
 	: _statusCode(other._statusCode), _statusMessage(other._statusMessage),
 	  _headers(other._headers), _body(other._body)
 {
-	std::cout << BOLD_GREEN << "HTTPResponse copy constructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPResponse copy constructor called" << RESET << std::endl;
 }
 
 /**
@@ -53,7 +54,7 @@ HTTPResponse &HTTPResponse::operator=(const HTTPResponse &other)
 		_headers = other._headers;
 		_body = other._body;
 	}
-	std::cout << BOLD_GREEN << "HTTPResponse assignment operator called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "HTTPResponse assignment operator called" << RESET << std::endl;
 	return *this;
 }
 
@@ -62,7 +63,7 @@ HTTPResponse &HTTPResponse::operator=(const HTTPResponse &other)
  */
 HTTPResponse::~HTTPResponse()
 {
-	std::cout << BOLD_RED << "HTTPResponse destructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_RED << "HTTPResponse destructor called" << RESET << std::endl;
 }
 
 /**

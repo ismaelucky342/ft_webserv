@@ -1,2 +1,102 @@
+*This project has been created as part of the 42 curriculum by mvidal-h, ismherna, ide-dieg.*
+
 # ft_webserv
-Our own http server in C++
+
+An HTTP/1.1 web server written from scratch in C++98.
+
+## Description
+
+`ft_webserv` is a non-blocking HTTP/1.1 server in the spirit of nginx, built
+entirely from scratch in C++98 (only the C++ standard library and POSIX
+system calls are used, no external libraries).
+
+Main features:
+
+- Event-driven, non-blocking I/O with a single `poll()` loop.
+- Configuration file with an nginx-like syntax: multiple `server` blocks,
+  `location` blocks, virtual hosts, multiple listening interfaces/ports,
+  custom error pages, redirects, `autoindex`, upload directories and CGI.
+- Static file serving with `GET`, file deletion with `DELETE` and CGI
+  execution with `POST` (HEAD is answered like GET but without a body).
+- CGI/1.1 support (e.g. Python scripts) using non-blocking pipes.
+- HTTP/1.0 and HTTP/1.1, keep-alive and pipelining, chunked request bodies,
+  `Content-Length` bodies, client body size limits, client timeouts and
+  directory autoindexing.
+- Strict request parsing: header name/value validation, rejection of
+  obsolete line folding, duplicate-header handling and limits against
+  malformed or oversized requests.
+
+## Instructions
+
+### Compilation
+
+```sh
+make        # builds ./webserv
+make re     # rebuilds everything
+make clean  # removes object files
+make fclean # removes object files and the binary
+```
+
+### Installation
+
+There is nothing to install: just build the binary with `make`. The only
+requirements are a C++98 compiler (`c++`), `make` and a POSIX-compliant
+system (Linux/macOS). CGI scripts need their own interpreter (for example
+`python3`) configured in the configuration file.
+
+### Execution
+
+```sh
+./webserv path/to/config.conf
+```
+
+A configuration file is mandatory. `webserv.conf` (and the other
+`webserv*.conf` files in the repository) are example configurations.
+
+Example:
+
+```sh
+make
+./webserv webserv.conf
+# in another terminal
+curl -i http://127.0.0.1:8080/
+```
+
+The provided evaluation binaries (`tester`, `cgi_tester`) can be executed
+after giving them execution permission (`chmod +x tester cgi_tester`).
+
+### Debug output
+
+The server is silent by default. The internal debug traces can be enabled
+with the `WEBSERV_DEBUG` environment variable:
+
+```sh
+WEBSERV_DEBUG=1 ./webserv webserv.conf
+```
+
+## Resources
+
+References used during the project:
+
+- [RFC 9110 - HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110)
+- [RFC 9112 - HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112)
+- [RFC 3875 - The Common Gateway Interface (CGI) Version 1.1](https://www.rfc-editor.org/rfc/rfc3875)
+- [nginx documentation](https://nginx.org/en/docs/) (configuration, `autoindex`, `location` matching)
+- `man` pages: `socket(2)`, `poll(2)`, `stat(2)`, `recv(2)`, `send(2)`, `waitpid(2)`, `pipe(2)`, `dup2(2)`, `execve(2)`
+- [cppreference.com](https://en.cppreference.com) for C++98 reference
+- The 42 `webserv` subject and the evaluation sheets
+
+### AI usage
+
+AI was used as an assistant during the project, mainly for:
+
+- Code review and security hardening of the HTTP request parser
+  (header validation, obsolete line folding, duplicate headers, request
+  smuggling vectors, connection header semantics).
+- Debugging sessions against the official `tester`, including the analysis
+  of its expected status codes.
+- Writing and improving documentation and comments (this README and the
+  tester result notes).
+
+All AI-assisted changes were reviewed, tested and validated by the team
+members with the official tester and manual tests before being kept.

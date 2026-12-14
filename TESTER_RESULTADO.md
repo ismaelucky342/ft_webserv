@@ -3,63 +3,55 @@
 Fecha: 2026-12-14
 
 Alcance: `tester` y `cgi_tester` oficiales de 42, ejecutados contra una
-instancia local de `webserv`. Las peticiones **POST quedan fuera
+instancia local de `webserv`. Las peticiones **POST quedan fuera del
+alcance de este documento** (solo se cubren GET, HEAD y DELETE).
 
-## Pendiente
+## Estado de los puntos pendientes
 
-### 1. HEAD no está implementado
+### 1. HEAD no está implementado - RESUELTO
 
-- **Síntoma:** `HEAD /` devuelve `501 Not Implemented`. El tester aborta:
+- **Síntoma original:** `HEAD /` devolvía `501 Not Implemented` y el tester
+  abortaba con `FATAL ERROR ON LAST TEST: bad status code`.
+- **Solución:** `HEAD` se añadió al enum (`includes/http/HTTPMethods.hpp`),
+  al parser (`srcs/http/HTTPRequestParser.cpp`), a las conversiones
+  (`srcs/http/HTTPMethods.cpp`) y al despacho (`srcs/server/Server.cpp`).
+  Cuando está permitido, se atiende como un `GET` pero la respuesta se
+  serializa sin body conservando todas las cabeceras, incluido
+  `Content-Length` (`prepareResponseForSending`).
+- **Matiz importante:** el tester oficial espera `405 Method Not Allowed`
+  para `HEAD /` cuando la location solo declara `GET` (verificado
+  desensamblando el binario: `HeadExpectedStatus` se llama con `405`).
+  Por eso `HEAD` solo se permite si se declara explícitamente en
+  `allowed_methods`. El tester ya no se detiene en esta prueba.
 
-  ```text
-  Test HEAD http://127.0.0.1:8099/
-  FATAL ERROR ON LAST TEST: bad status code
-  ```
+### 2. Directorio sin index devuelve 403 y el tester espera 404 - RESUELTO
 
-- **Causa:** el parser solo acepta `GET`, `POST` y `DELETE`
-  (`srcs/http/HTTPRequestParser.cpp:374`), el enum no tiene `HEAD`
-  (`includes/http/HTTPMethods.hpp:19`) y el despacho solo contempla `GET` y
-  `DELETE` (`srcs/server/Server.cpp:833-837`).
-- **Esperado:** `HEAD` debe responder como `GET` pero sin body, conservando
-  las cabeceras y el `Content-Length`. Debe permitirse donde se permite
-  `GET`, aunque la location solo declare `GET`.
-- **Efecto:** el tester se detiene aquí y no llega al resto de pruebas.
+- **Síntoma original:** `GET /directory/Yeah` respondía `403 Forbidden`;
+  el tester esperaba `404`.
+- **Solución (commit `9287584`, Miguel):** en `handleGet`, cuando falta el
+  index y `autoindex` está desactivado se lanza `NOT_FOUND`
+  (`srcs/server/Server.cpp`).
+- `/directory` y `/directory/nop` siguen respondiendo `200` porque tienen
+  `youpi.bad_extension` como index.
 
-### 2. Directorio sin index devuelve 403 y el tester espera 404
+### 3. Logs de depuración masivos - RESUELTO
 
-- **Síntoma:** `GET /directory/Yeah` redirige a `/directory/Yeah/` y
-  responde `403 Forbidden`. El tester espera `404`.
-- **Causa:** cuando falta el index y `autoindex` está desactivado se lanza
-  `FORBIDDEN` (`srcs/server/Server.cpp:885-891`).
-- **Esperado:** `404 Not Found` en ese caso. Ojo: `/directory` y
-  `/directory/nop` sí tienen `youpi.bad_extension` como index y deben
-  seguir respondiendo `200`.
+- **Síntoma original:** 10.400 peticiones GET generaban unos 39 MB de log.
+- **Solución:** las trazas de depuración se canalizan por `DEBUG_OUT`
+  (`includes/debug.hpp`), que descarta la salida salvo que se arranque el
+  servidor con `WEBSERV_DEBUG=1`. El servidor es silencioso por defecto:
+  200 peticiones GET apenas generan 64 bytes de log (los dos mensajes de
+  arranque). Con `WEBSERV_DEBUG=1 ./webserv webserv.conf` se recuperan
+  todas las trazas para depurar.
 
-### 3. Logs de depuración masivos
+### 4. README obligatorio de la evaluación - RESUELTO
 
-- **Síntoma:** 10.400 peticiones GET generaron unos 39 MB de log. El stress
-  del tester (~107.000 peticiones) generaría del orden de 400 MB y
-  sobrecoste innecesario.
-- **Causa:** quedan trazas de depuración en el bucle de eventos y en el
-  manejo de peticiones: `---- BEFORE POLL ----`, `poll() returned`,
-  `Local interface`, `Location found`, `ROOT/PATH/SRC`, etc.
-  (`srcs/server/Server.cpp:163,167,725,822,854-859,916-918`).
-- **Acción:** eliminarlas o condicionarlas a una opción de depuración antes
-  de la evaluación.
-
-### 4. README obligatorio de la evaluación
-
-- **Síntoma:** el `README.md` actual solo tiene dos líneas
-  (`# ft_webserv` y una descripción breve).
-- **Impacto:** la evaluación exige un formato concreto y su ausencia pone
-  la nota a 0 aunque el tester pase.
-- **Requisitos:**
-  - Primera línea en cursiva y con el formato exacto:
-    `*This project has been created as part of the 42 curriculum by <login1>[, <login2>[, <login3>[...]]].*`
-  - Sección `Description`.
-  - Sección `Instructions` (compilación, instalación y ejecución).
-  - Sección `Resources`, con referencias y explicación de cómo se usó la IA
-    y para qué partes.
+- **Solución:** `README.md` cumple el formato exigido:
+  - Primera línea en cursiva:
+    `*This project has been created as part of the 42 curriculum by mvidal-h, ismherna, ide-dieg.*`
+  - Secciones `Description`, `Instructions` (compilación, instalación y
+    ejecución) y `Resources`, incluida la explicación del uso de la IA y
+    para qué partes se usó.
 
 ## Comprobaciones que pasan
 
@@ -69,6 +61,8 @@ instancia local de `webserv`. Las peticiones **POST quedan fuera
 - `GET /directory/nop`, `/directory/nop/` y `other.pouic`.
 - `404` esperados de `oulalala` y `other.pouac`.
 - `GET /directory/Yeah/not_happy.bad_extension`.
+- `HEAD /` en el tester oficial (devuelve `405` cuando solo se permite
+  `GET`, que es lo que espera el tester).
 - Método desconocido (`FOO`) devuelve `501` sin provocar un crash.
 - Concurrencia GET: 10.400 peticiones con 20 hilos y 6.400 peticiones a
   `/directory/nop` con 128 hilos, sin cuelgues y con memoria estable
@@ -76,10 +70,9 @@ instancia local de `webserv`. Las peticiones **POST quedan fuera
 
 ## Observaciones
 
-- El tester se detiene en la prueba de `HEAD`, por lo que las pruebas
-  posteriores se reprodujeron a mano en el mismo orden.
-- El binario `tester` no traía permiso de ejecución; conviene dejarlo
-  ejecutable o documentar el `chmod`.
+- El tester ya no se detiene en `HEAD`. El siguiente fallo es la prueba
+  `POST /directory/youpi.bla` con un body de 100 MB (CGI), fuera del
+  alcance de este documento.
 - **Semántica de `root` en locations:** `normalizePath()` concatena
   `root + URI`. Por eso para que `/directory/` sirviera `YoupiBanane` se
   usó un enlace `tester_root/directory -> ../YoupiBanane`. Si en la

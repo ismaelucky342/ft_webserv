@@ -11,6 +11,7 @@
 /* ************************************************************************** */
 
 #include "config/Location.hpp"
+#include "debug.hpp"
 
 /**
  * Constructor for the Location class.
@@ -327,46 +328,49 @@ void Location::setCgi(const std::string& extension, const std::string& executabl
 
 void Location::print() const
 {
-	std::cout << "    Location Path: " << _path << std::endl;
+	DEBUG_OUT << "    Location Path: " << _path << std::endl;
 	if (_hasRoot)
-		std::cout << "      Root: " << _root << std::endl;
+		DEBUG_OUT << "      Root: " << _root << std::endl;
 	if (_hasIndex)
-		std::cout << "      Index: " << _index << std::endl;
+		DEBUG_OUT << "      Index: " << _index << std::endl;
 	if (_hasAutoindex)
-		std::cout << "      Autoindex: " << (_autoindex ? "ON" : "OFF")
+		DEBUG_OUT << "      Autoindex: " << (_autoindex ? "ON" : "OFF")
 			<< " (hasAutoindex=true)" << std::endl;
 	else
-		std::cout << "      Autoindex: <not set> (hasAutoindex=false)" << std::endl;
+		DEBUG_OUT << "      Autoindex: <not set> (hasAutoindex=false)" << std::endl;
 	if (_hasAllowedMethods)
 	{
-		std::cout << "      Allowed Methods: ";
+		DEBUG_OUT << "      Allowed Methods: ";
 		for (std::set<HTTPMethod>::const_iterator it = _allowedMethods.begin(); it != _allowedMethods.end(); ++it)
 		{
 			switch (*it)
 			{
 				case METHOD_NONE:
-					std::cout << "METHOD_NONE ";
+					DEBUG_OUT << "METHOD_NONE ";
 					break;
 				case GET:
-					std::cout << "GET ";
+					DEBUG_OUT << "GET ";
+					break;
+				case HEAD:
+					DEBUG_OUT << "HEAD ";
 					break;
 				case POST:
-					std::cout << "POST ";
+					DEBUG_OUT << "POST ";
 					break;
 				case DELETE:
-					std::cout << "DELETE ";
+					DEBUG_OUT << "DELETE ";
 					break;
 			}
 		}
-		std::cout << std::endl;
+		DEBUG_OUT << std::endl;
 	}
 	if (_hasRedirect)
-		std::cout << "      Return: " << _redirectCode << " " << _redirectTarget
+		DEBUG_OUT << "      Return: " << _redirectCode << " " << _redirectTarget
 			<< " (hasRedirect=true)" << std::endl;
 	else
-		std::cout << "      Return: <not set> (hasRedirect=false)" << std::endl;
+		DEBUG_OUT << "      Return: <not set> (hasRedirect=false)" << std::endl;
 	if (_hasUploadStore)
-		std::cout << "      Upload Store: " << _uploadStore << std::endl;
+		DEBUG_OUT << "      Upload Store: " << _uploadStore << std::endl;
 	if (_hasCgi)
-		std::cout << "      CGI: " << _cgiExtension << " -> " << _cgiExecutable << std::endl;
+		DEBUG_OUT << "      CGI: " << _cgiExtension << " -> " << _cgiExecutable << std::endl;
 }

@@ -10,6 +10,8 @@ HTTPMethod stringToHTTPMethod(const std::string &method)
 {
 	if (method == "GET")
 		return GET;
+	if (method == "HEAD")
+		return HEAD;
 	if (method == "POST")
 		return POST;
 	if (method == "DELETE")
@@ -29,6 +31,8 @@ std::string HTTPMethodToString(HTTPMethod method)
 	{
 		case GET:
 			return "GET";
+		case HEAD:
+			return "HEAD";
 		case POST:
 			return "POST";
 		case DELETE:

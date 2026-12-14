@@ -10,7 +10,7 @@
 /*                                                                            */
 /* ************************************************************************** */
 
-#include <iostream> // std::cout
+#include <iostream> // std::ostream
 #include <sstream> // std::ostringstream
 #include <dirent.h> // opendir(), readdir(), closedir() Para leer el contenido de un directorio.
 #include <sys/stat.h> // stat() Para obtener info de un archivo (tipo, tamaño, permisos, etc.)
@@ -18,7 +18,8 @@
 #include <ctime>
 #include <algorithm> // std::sort
 
-#include "http/Autoindex.hpp" 
+#include "http/Autoindex.hpp"
+#include "debug.hpp" 
 #include "http/HTTPException.hpp"
 #include "http/HTTPStatus.hpp"
 #include "colors.hpp"
@@ -36,7 +37,7 @@ std::string AutoIndex::generateBody(const std::string &srcPath, const std::strin
 	if (dir == NULL) {
 		throw HTTPException(FORBIDDEN, false); // (IMP: revisar el error a deolver.) No se puede abrir el directorio, devolvemos un error 403 Forbidden.
 	}
-	std::cout << YELLOW << "Opened directory: " << srcPath << RESET << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	DEBUG_OUT << YELLOW << "Opened directory: " << srcPath << RESET << std::endl;
 	
 	std::vector<AutoIndex::DirectoryEntry> entries;
 	struct dirent* ent;

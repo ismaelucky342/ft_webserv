@@ -22,6 +22,7 @@
 #include <cstdio> // remove() Para borrar un archivo.
 
 #include "server/Server.hpp"
+#include "debug.hpp"
 #include <arpa/inet.h> // inet_ntoa(), inet_ntop(), inet_pton(), inet_addr()
 #include "http/HTTPException.hpp"
 #include "http/Autoindex.hpp"
@@ -80,7 +81,7 @@ Server::Server(const std::vector<Config> &configs)
 // 	: _serverSockets(other._serverSockets), _pollFds(other._pollFds), _clients(other._clients),
 // 	  _parser(other._parser)
 // {
-// 	std::cout << BOLD_GREEN << "Server copy constructor called" << RESET << std::endl;
+// 	DEBUG_OUT << BOLD_GREEN << "Server copy constructor called" << RESET << std::endl;
 // }
 
 // /**
@@ -98,7 +99,7 @@ Server::Server(const std::vector<Config> &configs)
 // 		_clients = other._clients;
 // 		_parser = other._parser;
 // 	}
-// 	std::cout << BOLD_GREEN << "Server assignment operator called" << RESET << std::endl;
+// 	DEBUG_OUT << BOLD_GREEN << "Server assignment operator called" << RESET << std::endl;
 // 	return *this;
 // }
 
@@ -107,7 +108,7 @@ Server::Server(const std::vector<Config> &configs)
  */
 Server::~Server()
 {
-	std::cout << BOLD_RED << "Server destructor called" << RESET << std::endl;
+	DEBUG_OUT << BOLD_RED << "Server destructor called" << RESET << std::endl;
 	for (std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin(); it != _cgiHandlers.end(); ++it)
 		delete it->second; // El destructor de CgiHandler mata al hijo si sigue vivo y cierra sus fds.
 	_cgiHandlers.clear();
@@ -160,12 +161,14 @@ void Server::runLoop()
 {
 	while (g_running) // Flag global (volatile sig_atomic_t) que pone a 0 el handler de SIGINT.
 	{
-		std::cout << "---- BEFORE POLL ----" << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-		printPollFds(); //IMP: PARA DEPURACION BORRAR LUEGO.
+		DEBUG_OUT << "---- BEFORE POLL ----" << std::endl;
+		if (::debug::enabled())
+			printPollFds();
 		size_t fdsSize = _pollFds.size(); // Guardo el tamaño del vector de pollfd antes de entrar en el bucle, porque si aceptamos un nuevo cliente, el tamaño del vector aumentará y así evitamos recorrer los nuevos elementos añadidos en esta vuelta del bucle, que no tienen eventos pendientes y que podrían causar problemas.
 		int pollCount = poll(_pollFds.data(), fdsSize, POLL_TIMEOUT); //Activamos el Poll para que empiece a escuchar los eventos. Parametros: array de pollfd, número de fds, timeout (-1 = infinito, 1000 = 1 segundo). Lo ponemos a 1 segundo para que el poll no se quede bloqueado indefinidamente y podamos salir del bucle si g_running se pone a 0 (SIGINT), además de para poder revisar timeouts de clientes.
-		std::cout << "poll() returned " << pollCount << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-		printPollFds(); //IMP: PARA DEPURACION BORRAR LUEGO.
+		DEBUG_OUT << "poll() returned " << pollCount << std::endl;
+		if (::debug::enabled())
+			printPollFds();
 
 		if (pollCount == -1)
 		{
@@ -265,11 +268,11 @@ void Server::setPollEvent(int clientSocket, short events)
  */
 void Server::printPollFds() const
 {
-	std::cout << "Poll FDs:" << std::endl;
+	DEBUG_OUT << "Poll FDs:" << std::endl;
 
 	for (size_t i = 0; i < _pollFds.size(); ++i)
 	{
-		std::cout << "  fd=" << _pollFds[i].fd
+		DEBUG_OUT << "  fd=" << _pollFds[i].fd
 				  << " events=" << _pollFds[i].events
 				  << " revents=" << _pollFds[i].revents
 				  << std::endl;
@@ -327,7 +330,7 @@ void Server::acceptClient(ServerSocket &serverSocket)
 		clientPoll.revents = 0;
 
 		_pollFds.push_back(clientPoll); // lo añadimos en el vector de elementos a escuchar.
-		std::cout << "New client connected: " << inet_ntoa(clientAddr.sin_addr) << ":" << ntohs(clientAddr.sin_port) << std::endl; //IMP: Para depuracion y entender mejor. inet_ntoa convierte la dirección IP del cliente de formato binario a formato de cadena legible. ntohs convierte el puerto del cliente de orden de bytes de red a orden de bytes del host para que se pueda mostrar correctamente.
+		DEBUG_OUT << "New client connected: " << inet_ntoa(clientAddr.sin_addr) << ":" << ntohs(clientAddr.sin_port) << std::endl; // inet_ntoa convierte la dirección IP del cliente de formato binario a formato de cadena legible. ntohs convierte el puerto del cliente de orden de bytes de red a orden de bytes del host para que se pueda mostrar correctamente.
 	}
 	catch (...)
 	{
@@ -350,10 +353,10 @@ bool Server::readFromClient(int clientSocket)
 
 	ssize_t bytes = recv(clientSocket, buffer, sizeof(buffer), 0); //Leemos lo que nos envia el cliente
 	// bytes > 0: data received, bytes == 0: client disconnected in a good way, bytes < 0: error o eagain (no hay datos disponibles en este momento, pero el cliente sigue conectado).
-	std::cout << "recv() returned: " << bytes << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	DEBUG_OUT << "recv() returned: " << bytes << std::endl;
 	if (bytes == 0)
 	{
-		std::cout << "Client disconnected in good way." << std::endl;
+		DEBUG_OUT << "Client disconnected in good way." << std::endl;
 		return false;
 	}
 	else if (bytes < 0) // Podria darse que sea un EAGAIN o EWOULDBLOCK, lo cual significa que no hay datos disponibles en este momento, pero el cliente sigue conectado. Como no podemos usar errno para chequear que es un EAGAIN o EWOULDBLOCK, daremos por hecho que un pollin activado significa que hay datos disponibles para leer, y si recv() devuelve -1, entonces es un error real y desconectamos al cliente. Lo mismo para pollout, si el pollout se activa y el send() devuelve -1, entonces es un error real y desconectamos al cliente. Lo normal seria comprobar si es un EAGAIN o EWOULDBLOCK con errno y si lo es , simplemente salir de la funcion y esperar a que el poll vuelva a activarse, ya que querria decir que por algun motivo los datos que estaban pendientes de leerse  ya no lo estan y por favor espera a la siguiente vuelta para ver si vuelven a estar.
@@ -362,7 +365,7 @@ bool Server::readFromClient(int clientSocket)
 		return false;
 	}
 	client.setLastActivity(time(NULL)); // Actualizamos el tiempo de la última actividad del cliente para poder manejar timeouts de clientes inactivos.
-	std::cout << "Request received: "; std::cout.write(buffer, bytes); std::cout << std::endl; //Linea para mostrar por pantalla la peticion y poder entenderla. IMP: luego podemos quitarla.
+	DEBUG_OUT << "Request received: "; DEBUG_OUT.write(buffer, bytes); DEBUG_OUT << std::endl; //Linea para mostrar por pantalla la peticion y poder entenderla. IMP: luego podemos quitarla.
 	client.getRecvBuffer().append(buffer, bytes); //Añadimos lo que hemos leido al buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 
 	// Si este cliente tiene un CGI en curso, seguimos acumulando datos (para no
@@ -398,11 +401,11 @@ bool Server::writeToClient(int clientSocket)
 		}
 		client.setLastActivity(time(NULL)); // Actualizamos el tiempo de la última actividad del cliente para poder manejar timeouts de clientes inactivos.
 		client.addBytesSent(bytesSent);
-		std::cout << "Sent " << bytesSent << " total to " << sendBuffer.size() << " bytes to client." << std::endl;
+		DEBUG_OUT << "Sent " << bytesSent << " total to " << sendBuffer.size() << " bytes to client." << std::endl;
 		//Si la respuesta no se ha enviado completamente, salimos y esperamos a que el socket del cliente esté listo para enviar más datos.
 		if (client.getBytesSent() < sendBuffer.size())
 		{
-			std::cout << "Response not fully sended yet." << std::endl;
+			DEBUG_OUT << "Response not fully sended yet." << std::endl;
 			return true;
 		}
 	}
@@ -414,7 +417,7 @@ bool Server::writeToClient(int clientSocket)
 	// 3. Si estamos enviando un archivo, cargamos el siguiente bloque.
 	if (client.isSendingFile())
 	{
-		std::cout << "---------La respuesta va a leer de un archivo..." << std::endl;
+		DEBUG_OUT << "---------La respuesta va a leer de un archivo..." << std::endl;
 		if (client.getFileBytesRemaining() > 0)
 		{
 			char fileBuffer[FILE_BUFFER_SIZE];
@@ -436,12 +439,12 @@ bool Server::writeToClient(int clientSocket)
 
 			client.getSendBuffer().assign(fileBuffer, static_cast<size_t>(bytesRead)); // Asignamos el bloque de bytes leídos del archivo al buffer de envío del cliente. Usamos assign porque estamos enviando bytes leídos del archivo, que puede ser una imagen asi que no podemos asignar con el '=' porque eso se basaría en el '\0' para saber donde termina la cadena y en este caso no podemos asumir que el archivo tenga un '\0' al final. Por eso usamos assign que nos permite especificar el tamaño exacto de los bytes a asignar.
 			client.subtractFileBytesRemaining(static_cast<size_t>(bytesRead));
-			std::cout << "---------Read " << bytesRead << " bytes from file, " << client.getFileBytesRemaining() << " bytes remaining." << std::endl;
+			DEBUG_OUT << "---------Read " << bytesRead << " bytes from file, " << client.getFileBytesRemaining() << " bytes remaining." << std::endl;
 			return true;
 		}
 
 		// Ya hemos enviado todos los bytes del archivo, cerramos el archivo.
-		std::cout << "---------File fully sended, closing file." << std::endl; // IMP: Para depuracion y entender mejor. Luego podemos quitarlo.
+		DEBUG_OUT << "---------File fully sended, closing file." << std::endl;
 		client.closeFile();
 	}
 	
@@ -493,7 +496,7 @@ void Server::disconnectClient(size_t index, bool doClose)
 		it->second.closeFile();
 
 	_clients.erase(fd);
-	std::cout << "Client disconnected." << std::endl;
+	DEBUG_OUT << "Client disconnected." << std::endl;
 }
 
 /**
@@ -562,7 +565,7 @@ void Server::checkClientTimeouts()
 	{
 		if (difftime(curretTime, it->second.getLastActivity()) >= CLIENT_TIMEOUT)
 		{
-			std::cout << "Client timed out." << std::endl;
+			DEBUG_OUT << "Client timed out." << std::endl;
 			int fd = it->first; // Guardamos el fd del cliente antes de desconectarlo, porque al desconectarlo se borrará del mapa y el iterador it se invalidará.
 			++it; // Incrementamos el iterador antes de desconectar al cliente para evitar invalidar el iterador al borrar el cliente del mapa.
 			disconnectClientByFd(fd, true); 
@@ -589,7 +592,7 @@ bool Server::processNextRequest(int clientSocket)
 	size_t headersEnd = parser.getHeadersEnd(client.getRecvBuffer());
 	if (headersEnd == std::string::npos) //Si no hemos encontrado el final de una peticion, salimos y esperamos a que llegue el resto de la peticion. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 	{
-		std::cout << "Request Headers not complete yet." << std::endl;
+		DEBUG_OUT << "Request Headers not complete yet." << std::endl;
 		return false;
 	}
 	try
@@ -609,13 +612,13 @@ bool Server::processNextRequest(int clientSocket)
 		std::string  body;
 		if (client.getRequest().hasHeader("Transfer-Encoding"))  //La peticion viene dividida en chunks.
 		{
-			std::cout << YELLOW << "Request has Transfer-Encoding: chunked" << RESET << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+			DEBUG_OUT << YELLOW << "Request has Transfer-Encoding: chunked" << RESET << std::endl;
 			if (!processChunkedBody(client, config, headersEnd, requestEnd, body)) //Procesamos el body de la peticion con Transfer-Encoding: chunked. Si no se ha recibido todo el body, salimos y esperamos a que llegue el resto de la peticion.
 				return false;
 		}
 		else if (client.getRequest().hasHeader("Content-Length"))
 		{
-			std::cout << YELLOW << "Request has Content-Length" << RESET << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+			DEBUG_OUT << YELLOW << "Request has Content-Length" << RESET << std::endl;
 			if (!processContentLengthBody(client, config, headersEnd, requestEnd, body)) //Procesamos el body de la peticion con Content-Length. Si no se ha recibido todo el body, salimos y esperamos a que llegue el resto de la peticion.
 				return false;
 		}
@@ -625,12 +628,11 @@ bool Server::processNextRequest(int clientSocket)
 			body = "";
 		}
 		parser.parseNormalizedBody(client.getRequest(), body); //Guardamos el body de la peticion ya normalizado en el objeto HTTPRequest del cliente.
-		std::string rawRequest = client.getRecvBuffer().substr(0, requestEnd); // IMP DEBUGGER Obtenemos la subcadena de la petición completa (headers + body) para poder mostrarla por pantalla y entenderla mejor. Luego se uede borrar.
+		if (::debug::enabled())
+			DEBUG_OUT << "Request complete: " << std::endl << client.getRecvBuffer().substr(0, requestEnd) << std::endl;
 		client.getRecvBuffer().erase(0, requestEnd); //Eliminamos la primera peticion completa del buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar varias peticiones en un solo paquete y tenemos que ir procesando una a una.
-		std::cout << "Request complete." << std::endl;
-		std::cout << "Imprimiendo request a procesar: " << std::endl << rawRequest << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la peticion y poder entenderla. IMP: luego podemos quitarla.
-		std::cout << "Imprimiendo resto de recvBuffer: " << std::endl << client.getRecvBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla el resto del buffer de recepcion del cliente y poder entenderlo. IMP: luego podemos quitarla.
-		client.getRequest().print(); // IMP LUEGO BORRRAR:Mostramos por pantalla los datos parseados de la peticion para poder entenderla. Esto es importante para depurar y entender mejor la peticion que nos envia el cliente.
+		DEBUG_OUT << "Resto del recvBuffer: " << std::endl << client.getRecvBuffer() << std::endl;
+		client.getRequest().print();
 		updateClientKeepAlive(client); // Establecemos si la conexión es persistente o no según los headers de la petición y la versión del protocolo.
 
 		if (tryStartCgi(client, config)) // Si la petición va dirigida a un CGI, arrancamos el proceso y dejamos la respuesta pendiente hasta que termine (se gestiona en el poll).
@@ -638,7 +640,7 @@ bool Server::processNextRequest(int clientSocket)
 
 		HTTPResponse response = handleRequest(client.getRequest(), config, fileFd, fileSize); //Manejamos la peticion y generamos la respuesta correspondiente. Esto implica leer el fichero solicitado, generar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
 		prepareResponseForSending(client, response, fileFd, fileSize); //Preparamos la respuesta para ser enviada al cliente. Esto implica serializar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
-		std::cout << "---------Response serialized:" << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
+		DEBUG_OUT << "---------Response serialized:" << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
 		setPollEvent(clientSocket, POLLOUT); // Cambiamos el evento a POLLOUT para que el poll nos avise cuando el socket del cliente esté listo para que le enviemos datos.
 		return true;
 	}
@@ -651,7 +653,7 @@ bool Server::processNextRequest(int clientSocket)
 		}
 		HTTPResponse response = createErrorResponse(e, config, fileFd, fileSize); // Si ocurre una excepción HTTP (por ejemplo, un error de parseo de la solicitud), generamos una respuesta de error correspondiente y la enviamos al cliente.
 		prepareResponseForSending(client, response, fileFd, fileSize); //Preparamos la respuesta para ser enviada al cliente. Esto implica serializar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
-		std::cout << "---------Response serialized in HTTP error management:  " << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
+		DEBUG_OUT << "---------Response serialized in HTTP error management:  " << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
 		if (e.getCloseConnection()) // Si la petición no se ha consumido completamente, cerramos la conexión para evitar interpretar los datos pendientes como una nueva petición.
 			client.setKeepAlive(false);
 		setPollEvent(clientSocket, POLLOUT);
@@ -722,7 +724,7 @@ const Config *Server::isValidConfig(const Config *config, int clientSocket)
 		throw HTTPException(INTERNAL_SERVER_ERROR, true);
 	std::string localInterface = inet_ntoa(localAddr.sin_addr);
 	int localPort = ntohs(localAddr.sin_port);
-	std::cout << "---------------------------------------------Local interface: " << localInterface << ", Local port: " << localPort << std::endl; //IMP: PARA DEBUG borrar luego.
+	DEBUG_OUT << "---------------------------------------------Local interface: " << localInterface << ", Local port: " << localPort << std::endl;
 
 	const std::vector<Listen>& listens = config->getListens();
 	for (size_t i = 0; i < listens.size(); ++i)
@@ -816,10 +818,10 @@ HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *con
 	const Location *location = config->findLocation(request.getPath());
 	EffectiveConfig effectiveConfig = resolveConfig(config, location);
 	if (location == NULL)
-		std::cout << RED << "Location not found for path: " << request.getPath() << RESET << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+		DEBUG_OUT << RED << "Location not found for path: " << request.getPath() << RESET << std::endl;
 	if (location != NULL)
 	{
-		std::cout << MAGENTA << "Location found: " << RESET<< std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+		DEBUG_OUT << MAGENTA << "Location found: " << RESET<< std::endl;
 		location->print();
 	}
 	if (effectiveConfig.hasRedirect) // Si la configuración global o la location tienen un redirect, devolvemos un error 301 Moved Permanently con la cabecera Location apuntando a la nueva URL.
@@ -830,7 +832,7 @@ HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *con
 		e.addHeader("Allow", getAllowedMethods(location));
 		throw e;
 	}
-	if (request.getMethod() == GET)
+	if (request.getMethod() == GET || request.getMethod() == HEAD) // HEAD se atiende igual que GET, pero la respuesta se enviará sin body (ver prepareResponseForSending).
 		return handleGet(request, effectiveConfig, fileFd, fileSize);
 	if (request.getMethod() == DELETE)
 		return handleDelete(request, effectiveConfig);
@@ -851,12 +853,12 @@ HTTPResponse Server::handleGet(const HTTPRequest &request, const EffectiveConfig
 	std::string srcPath;
 	struct stat fileInfo;
 
-	std::cout << MAGENTA << "Handling GET request for path: " << request.getPath() << RESET << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	DEBUG_OUT << MAGENTA << "Handling GET request for path: " << request.getPath() << RESET << std::endl;
 	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
 		throw HTTPException(FORBIDDEN, false);
-	std::cout << "ROOT: " << effectiveConfig.root << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-	std::cout << "PATH: " << request.getPath() << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-	std::cout << "SRC: " << srcPath << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	DEBUG_OUT << "ROOT: " << effectiveConfig.root << std::endl;
+	DEBUG_OUT << "PATH: " << request.getPath() << std::endl;
+	DEBUG_OUT << "SRC: " << srcPath << std::endl;
 	if (stat(srcPath.c_str(), &fileInfo) == -1) // Si stat ha dado error...
 	{
 		if (errno == ENOENT) // Si el error es que no existe el fichero o directorio, devolvemos un error 404 Not Found.
@@ -913,9 +915,9 @@ HTTPResponse Server::handleDelete(const HTTPRequest &request, const EffectiveCon
 	// 1. Normalizar el path de la petición y construir la ruta juntandolo con root.
 	if (!pathUtils::normalizePath(effectiveConfig.root, request.getPath(), srcPath))// Normalizamos el path de la petición para que no pueda acceder a directorios superiores al root configurado en caso de que la ruta venga con ".." o ".". Si no se puede normalizar el path (devolvió false), devolvemos un error 403 Forbidden.
 		throw HTTPException(FORBIDDEN, false);
-	std::cout << "ROOT: " << effectiveConfig.root << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-	std::cout << "PATH: " << request.getPath() << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
-	std::cout << "SRC: " << srcPath << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	DEBUG_OUT << "ROOT: " << effectiveConfig.root << std::endl;
+	DEBUG_OUT << "PATH: " << request.getPath() << std::endl;
+	DEBUG_OUT << "SRC: " << srcPath << std::endl;
 	// 2. Comprobar si el fichero o directorio existe y si tenemos permisos para acceder a él.
 	if (stat(srcPath.c_str(), &fileInfo) == -1) // Si stat ha dado error...
 	{
@@ -959,8 +961,8 @@ HTTPResponse Server::handleDelete(const HTTPRequest &request, const EffectiveCon
  */
 bool Server::isMethodAllowed(const HTTPRequest &request, const Location *location)
 {
-	if (location == NULL || !location->hasAllowedMethods()) //Si no se encontró location para la petición o si la location encontrada no tiene metodos definidos, entonces selo admitimos GET por defecto.
-		return (request.getMethod() == GET); //AQUI HABRA QUE PONER TRUE porque el que un metodo sea aceptado o no depende del metodoy  si se esta aplicando sobre un recurso estatico o no. (Ej: un DE)
+	if (location == NULL || !location->hasAllowedMethods()) //Si no se encontró location para la petición o si la location encontrada no tiene metodos definidos, entonces solo admitimos GET por defecto.
+		return (request.getMethod() == GET);
 	const std::set<HTTPMethod> &allowedMethods = location->getAllowedMethods(); // SI existen methods definidos en la location, comprobamos si el metodo de la peticion esta en el set de metodos permitidos.
 	return (allowedMethods.find(request.getMethod()) != allowedMethods.end());
 }
@@ -1129,7 +1131,7 @@ HTTPResponse Server::createRedirectResponse(HTTPStatus statusCode, const std::st
  */
 HTTPResponse Server::createAutoIndexResponse(const std::string &srcPath, const std::string &requestPath)
 {
-	std::cout << YELLOW << "Generating autoindex for path: " << srcPath << RESET << std::endl; //IMP: PARA DEPURACION BORRAR LUEGO.
+	DEBUG_OUT << YELLOW << "Generating autoindex for path: " << srcPath << RESET << std::endl;
 	std::string body = AutoIndex::generateBody(srcPath, requestPath);
 	return createResponse(OK, "text/html", body);
 }
@@ -1169,6 +1171,17 @@ HTTPResponse Server::createFileResponse(const std::string &srcPath, size_t fileS
 
 void Server::prepareResponseForSending(Client &client, const HTTPResponse &response, int &fileFd, size_t fileSize)
 {
+	// En una respuesta a HEAD no se envía body, pero sí las mismas cabeceras que enviaría GET (incluido Content-Length).
+	if (client.getRequest().getMethod() == HEAD)
+	{
+		if (fileFd != -1) // El cuerpo del fichero no se enviaría, así que cerramos el descriptor abierto para no dejarlo colgado.
+		{
+			close(fileFd);
+			fileFd = -1;
+		}
+		client.getSendBuffer() = response.serializeWithoutBody();
+		return;
+	}
 	if (fileFd != -1) // Si hay un fichero a enviar, generamos la cabecera de la respuesta sin el body y lo guardamos en el buffer de envio del cliente. El body se enviará directamente desde el fichero para no cargarlo en memoria.
 	{
 		client.getSendBuffer() = response.serializeWithoutBody(); // Si hay un fichero a enviar, generamos la cabecera de la respuesta sin el body y lo guardamos en el buffer de envio del cliente. El body se enviará directamente desde el fichero para no cargarlo en memoria.

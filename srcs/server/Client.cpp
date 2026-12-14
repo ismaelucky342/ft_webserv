@@ -12,6 +12,7 @@
 
 #include <iostream>
 #include "server/Client.hpp"
+#include "debug.hpp"
 #include "colors.hpp"
 
 /**
@@ -24,7 +25,7 @@ Client::Client(int clientFd, ServerSocket &serverSocket)
 	: _fd(clientFd), _serverSocket(serverSocket), _keepAlive(false), _lastActivity(time(NULL)),
 		_bytesSent(0), _fileFd(-1), _fileBytesRemaining(0)
 {
-	std::cout << BOLD_GREEN << "Client constructor called " << this << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "Client constructor called " << this << RESET << std::endl;
 }
 
 /**
@@ -39,7 +40,7 @@ Client::Client(const Client &other)
 	  _lastActivity(other._lastActivity), _sendBuffer(other._sendBuffer), _bytesSent(other._bytesSent),
 	   _fileFd(other._fileFd), _fileBytesRemaining(other._fileBytesRemaining), _request(other._request)
 {
-	std::cout << BOLD_GREEN << "Client copy constructor called " << this << " from " << &other << RESET << std::endl;
+	DEBUG_OUT << BOLD_GREEN << "Client copy constructor called " << this << " from " << &other << RESET << std::endl;
 }
 
 // /**
@@ -61,7 +62,7 @@ Client::Client(const Client &other)
 // 		_keepAlive = other._keepAlive;
 // 		_request = other._request;
 // 	}
-// 	std::cout << BOLD_GREEN << "Client assignment operator called" << this << " from " << &other << RESET << std::endl;
+// 	DEBUG_OUT << BOLD_GREEN << "Client assignment operator called" << this << " from " << &other << RESET << std::endl;
 // 	return *this;
 // }
 
@@ -70,7 +71,7 @@ Client::Client(const Client &other)
  */
 Client::~Client()
 {
-	std::cout << BOLD_RED << "Client destructor called "  << this << RESET << std::endl;
+	DEBUG_OUT << BOLD_RED << "Client destructor called "  << this << RESET << std::endl;
 }
 
 /**
@@ -319,7 +320,7 @@ void Client::closeFile()
 {
 	if (_fileFd != -1)
 	{
-		std::cout << "Closing file descriptor: " << _fileFd << std::endl; // IMP: Para depuracion y entender mejor. Luego podemos quitarlo.
+		DEBUG_OUT << "Closing file descriptor: " << _fileFd << std::endl;
 		close(_fileFd);
 		_fileFd = -1;
 	}
