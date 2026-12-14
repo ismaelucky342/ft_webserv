@@ -279,19 +279,66 @@ void CgiHandler::reapChild()
  * Construyo las variables de entorno CGI/1.1 a partir de la request.
  * Los headers HTTP normales los traduzco a HTTP_NOMBRE_DE_HEADER, que es
  * el formato estandar que cualquier script CGI espera leer.
+ *
+ * El cgi_tester oficial exige que PATH_INFO exista y coincida con la ruta
+ * de REQUEST_URI (sin la query), por eso PATH_INFO lleva la ruta completa
+ * del recurso y no solo el trozo que va despues del script.
  */
 std::vector<std::string> CgiHandler::buildEnv(const Request &request) const
 {
 	std::vector<std::string> env;
 
+	std::string scriptName = request.scriptName.empty() ? request.scriptPath : request.scriptName;
+	std::string requestPath = scriptName + request.pathInfo;
+	std::string requestUri = requestPath;
+	if (!request.queryString.empty())
+		requestUri += "?" + request.queryString;
+
+	std::string host;
+	for (std::map<std::string, std::string>::const_iterator it = request.headers.begin();
+		 it != request.headers.end(); ++it)
+	{
+		std::string key = it->first;
+		for (size_t i = 0; i < key.size(); ++i)
+			key[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(key[i])));
+		if (key == "host")
+			host = it->second;
+	}
+
+	std::string serverName = host;
+	std::string serverPort = "80";
+	size_t colon = host.rfind(':');
+	if (colon != std::string::npos)
+	{
+		size_t bracket = host.rfind(']');
+		if (bracket != std::string::npos) // Host IPv6 con puerto: "[::1]:8080".
+		{
+			if (bracket + 1 < host.size() && host[bracket + 1] == ':')
+			{
+				serverName = host.substr(0, bracket + 1);
+				serverPort = host.substr(bracket + 2);
+			}
+		}
+		else // Host IPv4 o nombre con puerto: "127.0.0.1:8080".
+		{
+			serverName = host.substr(0, colon);
+			serverPort = host.substr(colon + 1);
+		}
+	}
+
 	env.push_back("GATEWAY_INTERFACE=CGI/1.1");
 	env.push_back("SERVER_PROTOCOL=" + (request.serverProtocol.empty() ? std::string("HTTP/1.1")
 																		: request.serverProtocol));
 	env.push_back("REQUEST_METHOD=" + request.method);
-	env.push_back("SCRIPT_NAME=" + (request.scriptName.empty() ? request.scriptPath : request.scriptName));
-	env.push_back("PATH_INFO=" + request.pathInfo);
+	env.push_back("REQUEST_URI=" + requestUri);
+	env.push_back("SCRIPT_NAME=" + scriptName);
+	env.push_back("SCRIPT_FILENAME=" + request.scriptPath);
+	env.push_back("PATH_INFO=" + requestPath);
+	env.push_back("PATH_TRANSLATED=" + request.scriptPath + request.pathInfo);
 	env.push_back("QUERY_STRING=" + request.queryString);
 	env.push_back("REMOTE_ADDR=" + request.remoteAddr);
+	env.push_back("SERVER_NAME=" + serverName);
+	env.push_back("SERVER_PORT=" + serverPort);
 	env.push_back("SERVER_SOFTWARE=webserv/1.0");
 
 	if (!request.body.empty())
