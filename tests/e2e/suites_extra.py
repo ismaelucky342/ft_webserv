@@ -196,36 +196,68 @@ def suite_stress(runner, env):
     def test_siege():
         siege = shutil.which("siege")
         if not siege:
-            return "siege no está instalado; se usa el stress nativo equivalente"
+            raise Fail(
+                "siege no está instalado en el PATH; instálalo para poder ejecutar "
+                "esta prueba (Arch: sudo pacman -S siege; Debian/Ubuntu: "
+                "sudo apt-get install siege)"
+            )
         url = f"http://127.0.0.1:{env.port_a}/empty.html"
-        try:
-            proc = subprocess.run(
-                [siege, "-b", "-c", "5", "-r", "2", "-d", "1", url],
-                cwd=str(env.repo_root),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=30.0,
-            )
-        except subprocess.TimeoutExpired:
-            raise Fail("siege no terminó en 30 s")
-        output = proc.stdout or ""
-        require(proc.returncode == 0,
-                f"siege terminó con código {proc.returncode}: {output[-200:]!r}")
-        match = re.search(r"Availability:\s+([0-9.]+)", output)
-        if match:
-            availability = float(match.group(1))
+        availabilities = []
+        for round_number in (1, 2):
+            try:
+                proc = subprocess.run(
+                    [siege, "-b", "-c", "10", "-r", "5", "-d", "1", url],
+                    cwd=str(env.repo_root),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=30.0,
+                )
+            except subprocess.TimeoutExpired:
+                raise Fail(f"siege no terminó en 30 s (ronda {round_number})")
+            output = proc.stdout or ""
             require(
-                availability >= 99.5,
-                f"siege reportó disponibilidad {availability:.2f}% (< 99.5%)",
+                proc.returncode == 0,
+                f"siege terminó con código {proc.returncode} en la ronda "
+                f"{round_number}: {output[-200:]!r}",
             )
-            return f"siege -b disponibilidad {availability:.2f}%"
-        require(
-            "transactions" in output.lower() or "availability" in output.lower(),
-            f"salida de siege inesperada: {output[-200:]!r}",
+            match = re.search(r"Availability:\s+([0-9.]+)", output, re.IGNORECASE)
+            if match:
+                availability = float(match.group(1))
+                require(
+                    availability >= 99.5,
+                    f"siege reportó disponibilidad {availability:.2f}% (< 99.5%) "
+                    f"en la ronda {round_number}",
+                )
+                availabilities.append(availability)
+            else:
+                require(
+                    "transactions" in output.lower()
+                    or "availability" in output.lower(),
+                    f"salida de siege inesperada en la ronda "
+                    f"{round_number}: {output[-200:]!r}",
+                )
+                availabilities.append(None)
+            failed = re.search(
+                r"Failed transactions:\s+(\d+)", output, re.IGNORECASE
+            )
+            if failed:
+                require(
+                    int(failed.group(1)) == 0,
+                    f"siege reportó {failed.group(1)} transacciones fallidas "
+                    f"en la ronda {round_number}: {output[-200:]!r}",
+                )
+        alive = call(env, "a", "GET", "/empty.html")
+        require_status(alive, 200)
+        detail = ", ".join(
+            f"{value:.2f}%" if value is not None else "OK"
+            for value in availabilities
         )
-        return "siege -b ejecutado correctamente"
+        return (
+            f"siege -b sobre /empty.html en 2 rondas consecutivas "
+            f"(disponibilidad {detail}); servidor vivo tras siege"
+        )
 
     def test_alive():
         response = call(env, "a", "GET", "/")
@@ -235,5 +267,5 @@ def suite_stress(runner, env):
     runner.check("20 hilos x 25 GET /empty.html (disponibilidad >= 99.5%)", test_empty_page_stress)
     runner.check("16 hilos x 10 GET /directory/nop/", test_directory_stress)
     runner.check("memoria residente estable tras 300 peticiones", test_memory_stability)
-    runner.check("siege -b (si está instalado)", test_siege)
+    runner.check("siege -b sobre página vacía (disponibilidad >= 99.5%)", test_siege)
     runner.check("webserv sigue vivo tras el stress", test_alive)

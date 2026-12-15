@@ -66,7 +66,7 @@ el detalle de las pruebas fallidas.
 | `PRUEBA SUBIDA` | Subida de un fichero con POST y recuperación con GET. |
 | `PRUEBA NAVEGADOR` | `autoindex`, redirección 301, `Content-Type`/`Content-Length`, keep-alive + pipelining y HTTP/1.0. |
 | `PRUEBA ERRORES HTTP` | Método desconocido (501), petición malformada (400), HTTP/1.1 sin `Host` (400) y servidor vivo. |
-| `PRUEBA STRESS` | Concurrencia ligera con disponibilidad >= 99,5 %, memoria residente estable, `siege -b` si está instalado y servidor vivo. |
+| `PRUEBA STRESS` | Concurrencia ligera con disponibilidad >= 99,5 %, memoria residente estable, `siege -b` real en dos rondas consecutivas y servidor vivo. |
 
 ## Requisitos y notas
 
@@ -74,6 +74,9 @@ el detalle de las pruebas fallidas.
 - El binario `cgi_tester` se copia del repositorio a un directorio temporal con
   permiso de ejecución; si no existe, las pruebas que lo usan darán `KO` con
   un mensaje explícito.
+- La prueba de `siege` requiere el binario `siege` en el `PATH`. Si no está
+  instalado dará `KO` con las instrucciones de instalación; no se marca como
+  `OK` sin haberlo ejecutado.
 - Los scripts CGI de prueba usan `python3` como intérprete.
 - El bucle infinito tarda lo que tarde el timeout de CGI del servidor (10 s
   ahora mismo), así que la suite completa tarda unos segundos de más.
