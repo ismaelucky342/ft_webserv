@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/14 17:10:30 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/15 13:39:37 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -292,6 +292,14 @@ void Server::acceptClient(ServerSocket &serverSocket)
 	if (clientSocket == -1)
 	{
 		std::cerr << "Error accepting client connection" << std::endl;
+		return;
+	}
+
+	// Evitamos que el socket del cliente se herede tras un execve().
+	if (fcntl(clientSocket, F_SETFD, FD_CLOEXEC) == -1)
+	{
+		std::cerr << "Error setting FD_CLOEXEC on client socket" << std::endl;
+		close(clientSocket);
 		return;
 	}
 

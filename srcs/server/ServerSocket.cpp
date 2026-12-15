@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/22 15:34:35 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/16 16:11:25 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/15 13:37:32 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -123,6 +123,15 @@ void ServerSocket::createSocket()
 	if (_serverSocketFd == -1)
 	{
 		std::cerr << "Error creating socket" << std::endl;
+		exit(EXIT_FAILURE);
+	}
+
+	// Evitamos que el socket se herede tras un execve().
+	if (fcntl(_serverSocketFd, F_SETFD, FD_CLOEXEC) == -1)
+	{
+		std::cerr << "Error setting FD_CLOEXEC on server socket" << std::endl;
+		close(_serverSocketFd);
+		_serverSocketFd = -1;
 		exit(EXIT_FAILURE);
 	}
 
