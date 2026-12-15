@@ -74,6 +74,21 @@ with the `WEBSERV_DEBUG` environment variable:
 WEBSERV_DEBUG=1 ./webserv webserv.conf
 ```
 
+### Pruebas automáticas
+
+Además del `test-cgi` aislado y de los binarios oficiales (`tester` y
+`cgi_tester`), el repositorio incluye un tester E2E propio con salida
+coloreada y detalle concreto de cada fallo:
+
+```sh
+make test
+```
+
+Mezcla casos del tester oficial, CGI y de la hoja de evaluación (configuración,
+métodos, subidas, errores, redirecciones, virtual hosts y un stress ligero) y
+arranca/para su propio `webserv` con una configuración temporal. Guía completa
+en [`tests/e2e/README.md`](tests/e2e/README.md).
+
 ## Resources
 
 References used during the project:

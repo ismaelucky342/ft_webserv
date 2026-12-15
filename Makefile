@@ -87,6 +87,13 @@ fclean: clean
 #re rule
 re: fclean all
 
+PYTHON		?=	python3
+
+# tester e2e: mezcla tester oficial + CGI + hoja de evaluacion.
+# Arranca su propio webserv con una configuracion temporal y lo para al terminar.
+test: $(NAME)
+	@$(PYTHON) tests/e2e/run.py
+
 #cgi standalone test (no depende de $(OBJ) ni toca objs/, para no interferir
 #con el resto del build mientras el CGI no esta integrado en el server)
 TEST_CGI_BIN	=	test_cgi
@@ -103,4 +110,4 @@ clean-test-cgi:
 	@rm -f $(TEST_CGI_BIN)
 
 #phony
-.PHONY: all clean fclean re test-cgi clean-test-cgi
+.PHONY: all clean fclean re test test-cgi clean-test-cgi
