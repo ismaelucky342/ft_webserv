@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/15 13:39:37 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/15 18:00:01 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -241,6 +241,7 @@ void Server::runLoop()
 		}
 		checkClientTimeouts(); // desconecta clientes inactivos (usa removeClient).
 		checkCgiTimeouts(); // mata los CGI que superen el timeout y responde 504 al cliente.
+		checkCgiProcesses(); // Comprueba si algún proceso CGI ha terminado y construye la respuesta para el cliente.
 		cleanupDisconnectedClients(); // Limpiamos los clientes desconectados del vector de pollfd (marcados con -1) para no seguir escuchando en ellos. No se eliminan en el momento del problema para no tener problemas de indices en el recorrido del vector de pollfd. Se hace al final de la vuelta del bucle para que no afecte a la iteración actual.
 	}
 }
@@ -1546,6 +1547,24 @@ void Server::checkCgiTimeouts()
 			prepareResponseForSending(clientIt->second, response, fileFd, 0);
 			setPollEvent(clientFd, POLLOUT);
 		}
+	}
+}
+
+/**
+ * Checks the status of all running CGI processes and finishes them if they have completed.
+ */
+void Server::checkCgiProcesses()
+{
+	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin();
+
+	while (it != _cgiHandlers.end())
+	{
+		int clientFd = it->first;
+		CgiHandler *cgi = it->second;
+		++it;
+
+		if (cgi->checkProcess()) // Si el proceso CGI ha terminado, construimos la respuesta y la dejamos lista para enviarse al cliente.
+			finishCgi(clientFd);
 	}
 }
 

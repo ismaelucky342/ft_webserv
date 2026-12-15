@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/wait.h>
+#include <cerrno>
 #include <sstream>
 #include <cctype>
 #include <cstdlib>
@@ -196,8 +197,8 @@ void CgiHandler::readFromStdout()
 		// si el CGI no manda Content-Length, este EOF es lo que marca el
 		// final de la respuesta.
 		closeStdout();
-		reapChild();
-		_state = DONE;
+		if (!reapChild())
+			_state = DONE;
 	}
 	// n < 0: nada listo todavia, reintento en el siguiente POLLIN.
 }
@@ -241,7 +242,7 @@ void CgiHandler::terminate()
 	if (_pid > 0)
 	{
 		kill(_pid, SIGKILL);
-		reapChild();
+		reapChild(true); // Espero bloqueante a que el hijo muera para no dejar zombies. Desde terminate si que puedo hacerlo bloqueante porque acabamos de matar al hijo y no hay riesgo de bloquear indefinidamente.
 	}
 	closeStdin();
 	closeStdout();
@@ -265,14 +266,30 @@ void CgiHandler::closeStdout()
 	}
 }
 
-void CgiHandler::reapChild()
+/**
+ * Recojo al hijo si ha terminado. Si blocking es true, espero bloqueante
+ * hasta que termine; si es false, hago waitpid con WNOHANG y devuelvo
+ * inmediatamente si el hijo sigue vivo.
+ */
+bool CgiHandler::reapChild(bool blocking)
 {
-	if (_pid > 0)
+	if (_pid <= 0)
+		return true;
+	
+	int status;
+	pid_t result;
+
+	do
 	{
-		int status;
-		waitpid(_pid, &status, 0);
+		result = waitpid(_pid, &status, blocking ? 0 : WNOHANG); //WNOHANG hace que waitpid devuelva inmediatamente si el hijo sigue vivo, en lugar de bloquear hasta que termine (devuelve 0 si el hijo no ha terminado todavia).
+	} while (result == -1 && errno == EINTR); // Reintento si waitpid fue interrumpido por una señal.
+	if (result == _pid) //Si waitpid devuelve el pid del hijo, significa que el hijo ha terminado y hemos recogido su estado.
+	{
 		_pid = -1;
+		return true;
 	}
+
+	return false;
 }
 
 /**
@@ -429,4 +446,23 @@ bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::
 	}
 
 	return true;
+}
+
+/**
+ * Checks the status of the CGI process.
+ * 
+ * @return true if the CGI process has completed, false otherwise.
+ */
+bool CgiHandler::checkProcess()
+{
+	if (_state != RUNNING) // Si el CGI ya terminó o falló o esta en timeout, no hace falta checkear nada.
+		return false;
+
+	if (!reapChild()) // Si no hemos recogido al hijo aún, significa que sigue vivo y no ha terminado. Devuelvo false para indicar que no está completo.
+		return false;
+
+	if (_stdoutFd == -1) // Si el stdout ya está cerrado, significa que el CGI terminó de escribir y hemos recogido al hijo. Marcamos el estado como DONE. En caso de que hayamos recogido al hijo pero aun no hayamos leido todo el stdout, no marcamos DONE hasta que se cierre el stdout.
+		_state = DONE;
+
+	return _state == DONE; // Devuelvo true si el CGI ha terminado y hemos recogido al hijo, false si sigue vivo o si aún queda stdout por leer.
 }

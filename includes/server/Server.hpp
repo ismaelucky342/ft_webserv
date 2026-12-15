@@ -60,6 +60,7 @@ private:
 	void failCgi(int clientFd, HTTPStatus status);
 	void cleanupCgi(int clientFd);
 	void checkCgiTimeouts();
+	void checkCgiProcesses();
 	void addPollFd(int fd, short events);
 	void removePollFd(int fd);
 	HTTPResponse buildCgiResponse(CgiHandler &cgi);

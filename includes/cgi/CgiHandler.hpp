@@ -107,6 +107,10 @@ public:
 	static bool splitOutput(const std::string &raw, std::map<std::string, std::string> &headers,
 							 std::string &body);
 
+	// Comprueba si el proceso hijo ha terminado sin bloquear.
+	// Si stdout también está cerrado, marca el CGI como DONE.
+	bool checkProcess();
+
 private:
 	State _state;
 	pid_t _pid;
@@ -135,7 +139,7 @@ private:
 
 	void closeStdin();
 	void closeStdout();
-	void reapChild();
+	bool reapChild(bool blocking = false);
 
 	std::vector<std::string> buildEnv(const Request &request) const;
 	char **envToArgv(const std::vector<std::string> &env) const;
