@@ -1,136 +1,321 @@
-He revisado `www/sitio1/uploads/preguntitas.md` contra el código actual (`main`, commit `4aa4433`). No he modificado código.
+# Revisión técnica contestada — integración CGI en webserv (42)
 
-**Resumen:** hay varios puntos que sí están cubiertos, pero quedan fallos reales y riesgos importantes que no se están gestionando.
+- **Fecha:** 2026-12-15
+- **Base analizada:** rama `main`, commit `4aa4433`
+- **Referencias contrastadas:** `preguntitas.md`, `Webserv.pdf` (`subject` 09.2026) y `eval.txt`
+- **Alcance:** diagnóstico estático de la integración CGI actual. No se ha modificado código.
+- **Archivo revisado:** conviven en `www/sitio1/uploads/`.
 
 ---
 
-## 1. Errores reales / prioridad alta
+## Resumen ejecutivo
 
-### 1.1 `waitpid()` bloqueante al recibir EOF del CGI
-* **Dónde:** `CgiHandler::readFromStdout()` (`srcs/cgi/CgiHandler.cpp:181-203`), `reapChild()` (`:268-275`), `terminate()` (`:239-247`).
-* **Qué pasa:** Al leer EOF de `stdout` se llama a `reapChild()`, que ejecuta `waitpid(_pid, &status, 0)` bloqueante. Si el CGI cierra `stdout` pero sigue ejecutándose, el servidor se queda bloqueado dentro del bucle de `poll()`, congelando a todos los clientes.
-* **Además:** Se ignora el valor de retorno de `waitpid()`, se hace `_pid = -1` siempre (también si devolvió `-1`/`EINTR`) y no se comprueba el estado de salida del hijo. Riesgo de zombis/orfandad y de no detectar fallos reales de ejecución.
-* **Propuesta:** Separar “EOF de stdout” de “hijo recogido”; usar `waitpid(..., WNOHANG)` y reintentar `EINTR`; conservar el PID mientras siga vivo; recoger en el bucle principal. En `terminate()`, comprobar `kill()` y no bloquear. Considerar `WNOHANG` también tras `SIGKILL`.
-* **Afecta:** `CgiHandler`, `Server::runLoop`, `Server::~Server`, `checkCgiTimeouts`.
+La integración CGI está funcional y bien encaminada: `CgiHandler` sigue separado de `HTTPRequest`/`Config`, el servidor vigila los pipes con el mismo `poll()`, se des-chunkea el body antes de pasarlo al CGI, se ejecuta el script en su directorio y `Server` construye la respuesta HTTP final.
 
-### 1.2 `fcntl()` de los pipes sin comprobar y sin `F_GETFL`
-* **Dónde:** `CgiHandler::setupParent()` (`srcs/cgi/CgiHandler.cpp:117-135`), llamado desde `start()` (`:26-59`).
-* **Qué pasa:** Se hace `fcntl(fd, F_SETFL, O_NONBLOCK)` sin consultar flags previos ni comprobar errores. Si falla, `start()` devuelve `true` con un pipe bloqueante y el servidor puede bloquearse en `read`/`write`. Tampoco se limpia el hijo si falla la preparación en el padre.
-* **Propuesta:** `F_GETFL` → añadir `O_NONBLOCK` → `F_SETFL`; comprobar cada resultado; cambiar `setupParent()` a `bool`; si falla, cerrar pipes, matar/recoger al hijo y devolver `false` desde `start()`.
+Aun así, hay **fallos reales y riesgos importantes que todavía no se están gestionando**:
 
-### 1.3 `dup2()` sin comprobar en el hijo
-* **Dónde:** `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`).
-* **Qué pasa:** Se ignoran los retornos de las dos llamadas a `dup2()`. Si una falla, el hijo continúa con `chdir()`, construye el entorno y llama a `execve()` pudiendo ejecutar el CGI conectado a los descriptores originales del servidor (`stdout`/`stdin` erróneos).
-* **Propuesta:** Comprobar `dup2()` y, si falla, `_exit(1)` antes de continuar. Revisar también `close()` de los extremos sobrantes.
+1. `waitpid()` bloqueante al recibir EOF del CGI (`CgiHandler.cpp`), que puede congelar el bucle de eventos si el script cierra stdout y sigue vivo.
+2. `fcntl()` de los pipes sin `F_GETFL` ni comprobación de errores; `setupParent()` no puede fallar de forma controlada.
+3. `dup2()` sin comprobar en el hijo.
+4. Descriptores heredados por el CGI (sockets, clientes, ficheros, otros pipes) y `SIGPIPE` ignorada heredada.
+5. Ante `POLLHUP`/`POLLERR` en stdin, el servidor sigue intentando escribir y no retira el fd del `poll()` si `write()` no progresa.
+6. Cabeceras CGI duplicadas/malformadas: `splitOutput()` sobrescribe duplicados sin normalizar mayúsculas ni validar, y `HTTPResponse` (mapa con nombres en minúsculas) no puede emitir varias `Set-Cookie`.
+7. Cabecera `Status:` validada de forma débil (`404abc` se acepta como 404; `999`/`40` se ignoran; códigos fuera de `HTTPStatus` acaban como `"Unknown Status Code"`).
+8. Los errores CGI (`finishCgi`, `failCgi`, `checkCgiTimeouts`) usan `createDefaultErrorPage()` y no respetan `error_page`.
+9. La salida del CGI (`_rawOutput`), el `recvBuffer` mientras hay CGI activo y varias copias del body no tienen límite de tamaño.
+10. El servidor siempre espera EOF de stdout para cerrar la lectura, incluso aunque el CGI haya devuelto `Content-Length`; además `CONTENT_LENGTH=0` no se exporta y `HTTP_CONTENT_LENGTH`/`HTTP_CONTENT_TYPE` se duplican.
 
-### 1.4 El hijo hereda descriptores del servidor
-* **Dónde:** `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`); los descriptores se crean en `Server.cpp` (`poll`/sockets) y `Client`.
-* **Qué pasa:** Solo se cierran los cuatro extremos de los pipes. El proceso CGI hereda sockets de escucha, sockets de clientes, ficheros abiertos y otros pipes CGI. Puede mantener conexiones abiertas, agotar límites del sistema y dificultar la detección de desconexiones; también es una superficie de seguridad.
-* **Propuesta:** Marcar con `FD_CLOEXEC` los descriptores del servidor al crearlos (`fcntl(fd, F_SETFD, FD_CLOEXEC)`; verificar que `fcntl` está permitido por el *subject*, ya se usa) y/o cerrar en el hijo todos los descriptores no necesarios después de `dup2()`. No asumir que solo hay que cerrar los pipes.
+A continuación se detalla todo por categorías, indicando archivo/función, escenario, propuesta, impacto y prioridad.
 
-### 1.5 `SIGPIPE` heredado por el CGI
-* **Dónde:** `srcs/signals.cpp:26` (`signal(SIGPIPE, SIG_IGN)`), `CgiHandler::runChild()`.
-* **Qué pasa:** `SIG_IGN` se conserva a través de `execve()`. El CGI ejecuta con `SIGPIPE` ignorada, distinto del comportamiento normal de un programa Unix; puede recibir `EPIPE` en vez de terminar al escribir a un pipe cerrado.
-* **Propuesta:** En el hijo, antes de `execve()`, restaurar `signal(SIGPIPE, SIG_DFL)`; no tocar el tratamiento global del servidor.
+---
 
-### 1.6 Errores en `stdin` CGI: `POLLHUP`/`POLLERR` y escrituras `<= 0`
-* **Dónde:** `Server::handleCgiEvent()` (`srcs/server/Server.cpp:1402-1421`) y `CgiHandler::writeToStdin()` (`srcs/cgi/CgiHandler.cpp:153-172`).
-* **Qué pasa:** Ante `POLLHUP`/`POLLERR` en `stdin` se sigue llamando a `writeToStdin()`. Si el hijo cerró `stdin` o murió y `write()` devuelve `-1`/`0` (p. ej. `EPIPE`), no se cierra `_stdinFd` ni se retira del `poll()`; el descriptor puede seguir generando eventos y provocar un bucle de CPU/espera hasta el timeout.
-* **Propuesta:** En `POLLHUP`/`POLLERR` de `stdin` cerrar `stdin` y `removePollFd()`; si `write()` no avanza, no dejarlo eternamente registrado como `POLLOUT`. Sin usar `errno` para dirigir el flujo si el *subject*/eval lo prohíbe (el eval pide no usar `errno` tras `read`/`recv`/`write`/`send` para control; se puede tratar el evento de `poll` y el progreso).
+## 1. Errores reales
 
-### 1.7 Duplicados y mayúsculas en cabeceras CGI
-* **Dónde:** `CgiHandler::splitOutput()` (`srcs/cgi/CgiHandler.cpp:391-432`), `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1549-1585`) y `HTTPResponse::setHeader()` (`srcs/http/HTTPResponse.cpp:135`).
-* **Qué pasa:**
-  * `splitOutput()` guarda `headers[key] = value` usando el nombre sin normalizar ni recortar; duplica mayúsculas/minúsculas y sobrescribe silenciosamente duplicados.
-  * No valida nombre/valor de cabecera CGI; ignora líneas sin `:` y devuelve `true` siempre. Una cabecera malformada o un nombre con espacios puede acabar en la respuesta.
-  * `HTTPResponse` usa un `std::map<std::string, std::string>` con nombres en minúsculas: no puede representar varias `Set-Cookie` independientes; la segunda sobrescribe a la primera.
-  * `Content-Type` y `content-type` pueden coexistir en el mapa de salida CGI y colisionar al construir la respuesta.
-  * **Escenario:** CGI que emite dos `Set-Cookie` o cabeceras repetidas con distinto *casing*; se pierde una cookie/cabecera. CGI malicioso/erróneo que emite una cabecera con `\r` o nombre inválido puede corromper la respuesta.
-* **Propuesta:** Validar y normalizar nombres (*trim*, minúsculas), rechazar/descartar líneas malformadas y valores con caracteres de control; definir una política clara de duplicados CGI. Para múltiples `Set-Cookie`, cambiar la representación de cabeceras de `HTTPResponse` a una lista de pares/`multimap`, revisando todos los constructores de respuestas. No reutilizar sin más `HTTPRequestParser::handleDuplicateHeader()`; es otro contexto.
+### 1.1 `waitpid()` bloqueante y resultado ignorado
 
-### 1.8 Cabecera `Status`: débilmente validada
-* **Dónde:** `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1559-1575`).
-* **Qué pasa:** `std::istringstream >> code` acepta `404abc` como `404`, ignora valores como `999`/`40`/vacío (dejando `200 OK`) y acepta cualquier número entre `100` y `599` aunque no exista en `HTTPStatus` (por ejemplo `302` no está en el enum actual y `getStatusMessage()` devuelve `"Unknown Status Code"`).
-* **Propuesta:** Parsear de forma estricta (token numérico completo de 3 dígitos y, si acaso, texto de razón), validar contra una tabla/`HTTPStatus` soportada y decidir comportamiento para códigos desconocidos (extender `HTTPStatus` o responder `500`/`502`). Revisar `HTTPStatus.hpp`/`cpp` junto con la tabla de códigos.
+- **Dónde:** `CgiHandler::readFromStdout()` (`srcs/cgi/CgiHandler.cpp:181-203`), `CgiHandler::reapChild()` (`srcs/cgi/CgiHandler.cpp:268-275`), `CgiHandler::terminate()` (`srcs/cgi/CgiHandler.cpp:239-247`).
+- **Qué pasa:** al leer EOF (`read() == 0`) se llama a `reapChild()`, que hace `waitpid(_pid, &status, 0)` bloqueante. Si el CGI **cierra stdout pero continúa ejecutándose**, el hilo principal del servidor queda bloqueado y deja de atender a todos los clientes.
+- **Además:** `reapChild()` ignora el valor de retorno de `waitpid()` y pone `_pid = -1` siempre, incluso si `waitpid` falló con `EINTR` u otro error. Se pierde el PID sin haber recogido al hijo; pueden quedar zombis o procesos huérfanos. Tampoco se consulta el estado de salida (`WIFEXITED`/`WEXITSTATUS`): solo se usa la heurística de “salida vacía”.
+- **Escenario:** script CGI que hace `close(1)` y luego `sleep(100)`. El EOF llega, el servidor entra en `waitpid(..., 0)` y se congela hasta que el script muera (posiblemente nunca).
+- **Propuesta:**
+  - Separar dos condiciones: “stdout cerrado/EOF” y “hijo recogido”.
+  - Usar `waitpid(_pid, &status, WNOHANG)` en el camino normal, reintentando si devuelve `-1` con `EINTR`.
+  - Si devuelve `0`, conservar `_pid` y volver al bucle; repetir la recogida en `runLoop` o en `checkTimeout`.
+  - Solo poner `_pid = -1` cuando el hijo se haya recogido de verdad (o `waitpid` devuelva `ECHILD`).
+  - Guardar el estado de salida y decidir si un CGI sin salida o con salida parcial debe responder 500.
+  - En `terminate()`, comprobar el retorno de `kill()` y no bloquearse indefinidamente esperando al hijo.
+- **Afecta:** `CgiHandler`, `Server::runLoop`, `Server::checkCgiTimeouts`, `Server::~Server`.
+- **Prioridad:** imprescindible.
 
-### 1.9 Respuestas de error CGI ignoran `error_page`
-* **Dónde:** `Server::finishCgi()` (`srcs/server/Server.cpp:1442-1471`), `failCgi()` (`:1476-1487`), `checkCgiTimeouts()` (`:1512-1542`).
-* **Qué pasa:** Usan `createDefaultErrorPage(...)` directamente, no `createErrorResponse(...)`; por tanto, los errores derivados de CGI (timeout `504`, salida vacía `500`, fallo de pipe/`POLLERR`) no respetan las páginas `error_page` configuradas en el servidor, a diferencia de los errores HTTP normales.
-* **Propuesta:** Resolver la configuración efectiva del cliente y construir la respuesta con `createErrorResponse()` desde `Server`; mantener `CgiHandler` sin depender de `Config`. Valorar si el error debe forzar `Connection: close` o mantener *keep-alive*. Guardar la configuración/host de la petición mientras el CGI está activo o recalcularla desde el cliente antes de resetearlo.
+### 1.2 `fcntl()` sin `F_GETFL` y sin comprobación de errores
+
+- **Dónde:** `CgiHandler::setupParent()` (`srcs/cgi/CgiHandler.cpp:117-135`), llamado desde `CgiHandler::start()` (`srcs/cgi/CgiHandler.cpp:26-59`).
+- **Qué pasa:** se ejecuta `fcntl(fd, F_SETFL, O_NONBLOCK)` sin leer los flags actuales ni comprobar el resultado. Si `fcntl` falla, `start()` devuelve `true` con un pipe en modo bloqueante; después el servidor puede bloquearse en `write()`/`read()`.
+- **Además:** `setupParent()` devuelve `void`; si falla la preparación en el padre no se cierra nada ni se mata/recoge al hijo ya creado por `fork()`.
+- **Escenario:** error de `fcntl` (p. ej. fd inválido por un fallo previo) deja un CGI aparentemente arrancado pero con I/O bloqueante.
+- **Propuesta:**
+  - Consultar flags con `F_GETFL`, añadir `O_NONBLOCK` y aplicar con `F_SETFL`, comprobando cada retorno.
+  - Hacer que `setupParent()` devuelva `bool` y que `start()` limpie pipes, mate/recoga al hijo y devuelva `false` si falla.
+  - El subject incluye `fcntl` en la lista de funciones externas y menciona explícitamente `F_SETFL`/`O_NONBLOCK`/`FD_CLOEXEC`; respetar los flags permitidos según la plataforma.
+- **Afecta:** `CgiHandler::start`, `CgiHandler::setupParent`, `Server::tryStartCgi`.
+- **Prioridad:** imprescindible.
+
+### 1.3 `dup2()` sin comprobar en el proceso hijo
+
+- **Dónde:** `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`).
+- **Qué pasa:** se ignoran los dos retornos de `dup2()`. Si uno falla, el hijo continúa con `chdir()`, construye el entorno y llama a `execve()`, pudiendo ejecutar el CGI con stdin/stdout incorrectos (o heredando los del servidor).
+- **Propuesta:** comprobar cada `dup2()` y llamar a `_exit(1)` si falla. Revisar también errores de `close()` de los extremos sobrantes antes de continuar.
+- **Afecta:** `CgiHandler::runChild`.
+- **Prioridad:** imprescindible.
+
+### 1.4 El hijo hereda descriptores del servidor; sin `FD_CLOEXEC`
+
+- **Dónde:** `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`); creación de sockets/ficheros en `Server.cpp`/`ServerSocket.cpp`/`Client.cpp`.
+- **Qué pasa:** solo se cierran los cuatro extremos de los pipes. El proceso CGI hereda sockets de escucha, sockets de clientes, ficheros abiertos y otros pipes CGI. Puede mantener conexiones abiertas, agotar descriptores, dificultar la detección de desconexiones y exponer recursos del servidor al proceso externo.
+- **Propuesta:**
+  - Marcar con `FD_CLOEXEC` los descriptores propiedad del servidor al crearlos (`fcntl(fd, F_SETFD, FD_CLOEXEC)`; `FD_CLOEXEC` aparece permitido en el subject).
+  - En el hijo, además de los pipes, no dejar heredar extremos innecesarios.
+  - No asumir que basta con cerrar los cuatro fds de los pipes.
+- **Afecta:** `ServerSocket`, `Server` (sockets de aceptación/clientes y `fileFd` de `Client`), `CgiHandler`.
+- **Prioridad:** imprescindible / seguridad y estabilidad.
+
+### 1.5 `SIGPIPE` ignorada se hereda a través de `execve()`
+
+- **Dónde:** `srcs/signals.cpp:26` (`signal(SIGPIPE, SIG_IGN)`), `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`).
+- **Qué pasa:** el servidor ignora `SIGPIPE` para no morir al escribir a un pipe cerrado. El hijo hereda `SIG_IGN` y, como las disposiciones ignoradas se conservan tras `execve()`, el CGI se ejecuta con un comportamiento distinto del normal (recibe `EPIPE` en lugar de terminar por señal).
+- **Propuesta:** en el hijo, antes de `execve()`, restaurar `signal(SIGPIPE, SIG_DFL)`. No cambiar el tratamiento global del servidor. `signal` está permitida en el subject.
+- **Afecta:** `CgiHandler::runChild`.
+- **Prioridad:** recomendable / alta (comportamiento estándar de CGI).
+
+### 1.6 Errores en stdin CGI: `POLLHUP`/`POLLERR` y `write() <= 0`
+
+- **Dónde:** `Server::handleCgiEvent()` (`srcs/server/Server.cpp:1402-1421`), `CgiHandler::writeToStdin()` (`srcs/cgi/CgiHandler.cpp:153-172`).
+- **Qué pasa:**
+  - Para stdin, el servidor llama a `writeToStdin()` cuando aparecen `POLLOUT`, `POLLHUP` **o** `POLLERR`. Si el hijo cerró stdin o murió, `write()` puede devolver `-1` (p. ej. `EPIPE`) o `0`; la función no cierra `_stdinFd`. El descriptor sigue registrado en `poll()`, puede seguir generando `POLLHUP`/`POLLERR` y provocar un bucle de CPU/espera hasta que expire el timeout.
+  - Si el CGI cierra stdin temprano y sigue vivo, el padre no detecta que ya no puede enviar el body.
+- **Propuesta:**
+  - En `POLLHUP`/`POLLERR` de stdin: cerrar stdin y retirar el fd de `poll()`.
+  - Si `write()` devuelve `<= 0` sin progreso, no dejar el descriptor eternamente en `POLLOUT`; decidir cierre/error de envío.
+  - Mantener la prohibición de usar `errno` tras `read/write/recv/send` para dirigir el flujo (el eval lo penaliza con 0).
+- **Afecta:** `Server::handleCgiEvent`, `CgiHandler::writeToStdin`.
+- **Prioridad:** imprescindible.
+
+### 1.7 Cabeceras CGI duplicadas, mayúsculas y malformadas
+
+- **Dónde:** `CgiHandler::splitOutput()` (`srcs/cgi/CgiHandler.cpp:391-432`), `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1549-1585`), `HTTPResponse::setHeader()` (`srcs/http/HTTPResponse.cpp:135`).
+- **Qué pasa:**
+  - `splitOutput()` hace `headers[key] = value;` con el nombre **sin normalizar ni recortar espacios**, por lo que duplicados exactos se sobrescriben en silencio y `Content-Type`/`content-type` se guardan como claves distintas.
+  - No valida nombre ni valor de cabecera: las líneas sin `:` se ignoran, una clave vacía puede acabar serializada como `": valor"`, y valores con `\r` interno/controles no se filtran.
+  - Devuelve `true` siempre, incluso con cabeceras malformadas.
+  - `HTTPResponse` almacena `std::map<std::string, std::string>` con nombres en minúsculas: **no puede representar varias `Set-Cookie` independientes**. La segunda sustituye a la primera.
+- **Escenario:**
+  - CGI que devuelve dos `Set-Cookie: ...` → se pierde una cookie.
+  - CGI que devuelve `Content-Type: text/html` y `content-type: application/json` → colisión/orden indeterminado.
+  - CGI con una línea malformada o nombre con espacios → cabecera inválida en la respuesta HTTP.
+- **Propuesta:**
+  - Normalizar nombres (trim + minúsculas) y validar caracteres de nombre/valor (rechazar o descartar controles/CR/LF/NUL).
+  - Definir una política explícita para duplicados CGI (rechazar, combinar o conservar según el tipo). **No reutilizar directamente** `HTTPRequestParser::handleDuplicateHeader()`: las reglas de peticiones no son las de respuestas CGI.
+  - Permitir múltiples cabeceras `Set-Cookie`: cambiar la representación de cabeceras de `HTTPResponse` (por ejemplo a `std::vector` de pares o multimap) y revisar todos los sitios que construyen respuestas. Impacto amplio, pero necesario si se quiere soportar cookies correctamente.
+- **Afecta:** `CgiHandler::splitOutput`, `Server::buildCgiResponse`, `HTTPResponse`, pruebas y bonus de cookies.
+- **Prioridad:** alta (especialmente `Set-Cookie` y malformadas; el resto puede graduarse).
+
+### 1.8 `Status:` del CGI validado de forma débil
+
+- **Dónde:** `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1559-1575`), `HTTPStatus.hpp` / `srcs/http/HTTPStatus.cpp`.
+- **Qué pasa:** se usa `std::istringstream >> code` y se acepta cualquier entero entre 100 y 599:
+  - `Status: 404abc` se acepta como 404 (el stream lee `404` y no comprueba el resto).
+  - `Status: 999`, `Status: 40` o vacío se ignoran y la respuesta queda en `200 OK`.
+  - Códigos válidos HTTP pero no presentes en `HTTPStatus` (p. ej. `302`) se castean a `HTTPStatus` y `getStatusMessage()` devuelve `"Unknown Status Code"`.
+- **Propuesta:** parsear de forma estricta (token numérico completo de 3 dígitos y texto opcional de razón), comprobar que el código está soportado o ampliar `HTTPStatus`/`getStatusMessage()` de forma coherente, y responder con error si el `Status` CGI es inválido. Mantener el mensaje de estado generado por el servidor.
+- **Afecta:** `Server::buildCgiResponse`, `HTTPStatus`.
+- **Prioridad:** imprescindible.
+
+### 1.9 Los errores CGI ignoran `error_page`
+
+- **Dónde:** `Server::finishCgi()` (`srcs/server/Server.cpp:1442-1471`), `Server::failCgi()` (`srcs/server/Server.cpp:1476-1487`), `Server::checkCgiTimeouts()` (`srcs/server/Server.cpp:1512-1542`).
+- **Qué pasa:** los tres caminos usan `createDefaultErrorPage(...)` en vez de `createErrorResponse(...)`. Errores como salida CGI vacía (500), fallo de pipe/POLLERR (500) o timeout (504) no respetan las páginas configuradas con `error_page`, a diferencia del resto de errores HTTP.
+- **Propuesta:** resolver la configuración efectiva del cliente (antes de resetearlo o guardándola al lanzar el CGI) y construir la respuesta con `createErrorResponse()` desde `Server`. Mantener `CgiHandler` independiente de `Config` y `HTTPRequest`. Decidir también si estos errores deben cerrar la conexión o mantener keep-alive.
+- **Afecta:** `Server` (gestión de errores CGI), posiblemente `Client`/estado por cliente.
+- **Prioridad:** alta / integración.
+
+### 1.10 Salida CGI: siempre se espera EOF aunque el CGI envíe `Content-Length`
+
+- **Dónde:** `CgiHandler::readFromStdout()` (`srcs/cgi/CgiHandler.cpp:181-203`), `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1578-1584`).
+- **Qué pasa:** el estado `DONE` solo se marca cuando `read()` devuelve `0` (EOF). El `Content-Length` que pueda devolver el CGI se ignora por completo. El subject dice: *“If no content_length is returned from the CGI, EOF will mark the end of the returned data”*; si el CGI sí devuelve `Content-Length`, el servidor podría considerar terminada la lectura al recibir esos bytes, sin esperar a que el script cierre stdout.
+- **Escenario:** CGI que imprime cabeceras con `Content-Length`, escribe el body y luego hace `sleep()` sin cerrar stdout: el servidor espera al EOF/timeout aunque la respuesta ya esté completa.
+- **Propuesta:** analizar las cabeceras CGI conforme llegan para detectar `Content-Length` y marcar la salida completa al recibir exactamente esos bytes (manteniendo la recogida del hijo separada y no bloqueante). Si no hay `Content-Length`, seguir usando EOF. Recalcular el `Content-Length` real de la respuesta HTTP como ya se hace.
+- **Afecta:** `CgiHandler`, `Server::buildCgiResponse`.
+- **Prioridad:** media-alta / contraste directo con el subject.
+
+### 1.11 Intérprete CGI relativo y `chdir()` del hijo
+
+- **Dónde:** `LocationParser::parse()` (rama `cgi`, `srcs/config/LocationParser.cpp`), `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`).
+- **Qué pasa:** `normalizeFileSystemPath()` normaliza la ruta del intérprete pero no la convierte en absoluta si ya es relativa. Después `runChild()` hace `chdir(scriptDir)` y ejecuta `execve(execPath)`. Un intérprete configurado como ruta relativa se resuelve respecto al directorio del script, no respecto al cwd del servidor/configuración; puede fallar o ejecutar un binario distinto.
+- **Propuesta:** resolver la ruta del intérprete antes del `fork`/`chdir` o exigir ruta absoluta en configuración si el subject lo permite; el script sí debe seguir ejecutándose en su directorio.
+- **Afecta:** `LocationParser`, `CgiHandler::runChild`, configuración.
+- **Prioridad:** recomendable / alta según configuración.
 
 ---
 
 ## 2. Riesgos importantes
 
-### 2.1 Memoria sin límite
-* **Dónde:** `CgiHandler::_rawOutput` (`readFromStdout`), `_pendingBody` (`setupParent`), `Server::readFromClient()` (`srcs/server/Server.cpp:349-377`) y el `recvBuffer` del `Client` (`Client.hpp`).
-* **Qué pasa:**
-  * Un CGI que escribe indefinidamente hace crecer `_rawOutput` sin límite hasta agotar memoria (el timeout de 10 s no impide que escriba cientos de MB).
-  * Mientras un CGI está activo, `readFromClient()` sigue añadiendo datos al `recvBuffer` del cliente sin tope; un cliente puede mandar datos *pipelined* continuamente y hacer crecer el buffer.
-  * El body de la petición se copia varias veces (`Request::body`, `HTTPRequest::_body`, `_pendingBody`, luego respuesta/serialización).
-  * `buildCgiResponse` también duplica el body (`splitOutput` → `body` → `HTTPResponse::_body` → `sendBuffer`).
-* **Propuesta:** Imponer límite configurable/razonable al tamaño de salida CGI y a datos pendientes por cliente; no copiar bodies innecesariamente; liberar `_pendingBody` tras enviarlo; documentar si el límite de body del CGI es el mismo `client_max_body_size` o uno propio. En `readFromClient`, si hay CGI activo, o bien dejar de leer hasta terminar o limitar el buffer y cerrar/error `413` si se supera.
+### 2.1 Memoria sin límite y copias redundantes
 
-### 2.2 Cabeceras *hop-by-hop* de CGI reenviadas
-* **Dónde:** `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1559-1585`).
-* **Qué pasa:** Solo se filtran `Status` y `Content-Length`. Si el CGI devuelve `Connection`, `Transfer-Encoding`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer` o `Location` inesperada, se reenvían tal cual, aunque el servidor ya decide el *framing* y añade su propio `Content-Length`. Puede producir respuestas contradictorias o problemas de *framing*/*smuggling* con clientes intermedios.
-* **Propuesta:** Filtrar cabeceras *hop-by-hop* controladas por el servidor (y decidir política para `Location`); no permitir que el CGI imponga `Transfer-Encoding`/`Connection` en respuestas que serializa el servidor. Contrastar con el *subject* antes de ampliar reglas.
+- **Dónde:** `CgiHandler::_rawOutput` (`readFromStdout`), `_pendingBody` (`setupParent`), `Server::readFromClient()` (`srcs/server/Server.cpp:349-377`), `Client::_recvBuffer`, `Server::buildCgiResponse()`, `HTTPResponse::serialize()`.
+- **Qué pasa:**
+  - `_rawOutput` crece sin límite si el CGI escribe indefinidamente; el timeout de 10 s no impide que en ese tiempo se consuman cientos de MB.
+  - Mientras un CGI está activo, `readFromClient()` sigue recibiendo y añadiendo datos al `recvBuffer` del cliente sin tope; un cliente malicioso puede hacerlo crecer con peticiones pipelined.
+  - El body se copia varias veces (`HTTPRequest::_body`, `CgiHandler::Request::body`, `_pendingBody`, `body` de `splitOutput`, `HTTPResponse::_body`, `sendBuffer`).
+- **Propuesta:** acotar el tamaño máximo de salida CGI y de datos pendientes por cliente; liberar `_pendingBody` tras enviarlo; reducir copias; documentar si se aplica `client_max_body_size` también a CGI o un límite propio. En `readFromClient`, mientras haya CGI activo, o bien dejar de leer (y controlar el backpressure) o cerrar/error si se supera un máximo razonable.
+- **Afecta:** `CgiHandler`, `Server`, `Client`.
+- **Prioridad:** alta (robustez/seguridad, stress).
 
-### 2.3 Timeout CGI y timeout de cliente
-* **Dónde:** `include/cgi/CgiHandler.hpp:121` (`TIMEOUT_SECONDS = 10`), `Server::checkCgiTimeouts()` (`srcs/server/Server.cpp:1512-1542`), `Server::checkClientTimeouts()` (`srcs/server/Server.cpp:560-576`).
-* **Qué pasa:** `TIMEOUT_SECONDS` es fijo a 10 s; en el *stress* del tester oficial con cuerpos de 100 MB concurrentes puede matar CGIs legítimos (`504`). Además, `checkClientTimeouts()` no excluye clientes con CGI activo: si un CGI supera `CLIENT_TIMEOUT` (30 s), se desconecta al cliente y se limpia el CGI, aunque el timeout CGI sea mayor. Actualmente `10 < 30` tapa el caso normal, pero es una interacción frágil y bloqueante (`terminate()` → `waitpid`).
-* **Propuesta:** Decidir si el timeout CGI debe ser configurable o al menos suficientemente alto para la evaluación; no aplicar timeout de cliente mientras haya CGI pendiente (o actualizar/posponer la actividad del cliente), y hacer que la expiración no bloquee en `waitpid`.
+### 2.2 Cabeceras hop-by-hop reenviadas desde CGI
 
-### 2.4 Ruta relativa del intérprete CGI
-* **Dónde:** `LocationParser::parse()` (`srcs/config/LocationParser.cpp:75-82`) normaliza pero no fuerza rutas absolutas para `cgi`; `CgiHandler::runChild()` hace `chdir(scriptDir)` antes de `execve(execPath)` (`srcs/cgi/CgiHandler.cpp:66-112`).
-* **Qué pasa:** Si en la configuración se usa un intérprete relativo (p. ej. `./python3` o `cgi_tester`), después del `chdir()` se resuelve respecto al directorio del script, no respecto al directorio del servidor/configuración; puede fallar o ejecutar otro binario. El script se ejecuta en su directorio (correcto), pero el intérprete debería resolverse antes.
-* **Propuesta:** Resolver/validar la ruta del intérprete antes del `fork`/`chdir` o exigir ruta absoluta en configuración (si el *subject* lo permite). No dejar que el `chdir()` del script altere la resolución del intérprete.
+- **Dónde:** `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1559-1585`).
+- **Qué pasa:** solo se filtran `Status` y `Content-Length`. Si el CGI emite `Connection`, `Transfer-Encoding`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer` o `Location` inesperada, se reenvían aunque el servidor ya añade su propio `Content-Length` y decide el framing. Puede generar respuestas contradictorias o problemas de framing entre el servidor y clientes/proxies.
+- **Propuesta:** filtrar cabeceras hop-by-hop controladas por el servidor y definir política para `Location`; impedir que el CGI imponga `Transfer-Encoding`/`Connection` en respuestas serializadas por el servidor. Verificar contra el subject antes de añadir reglas adicionales.
+- **Afecta:** `Server::buildCgiResponse`.
+- **Prioridad:** alta / seguridad HTTP.
 
-### 2.5 `PATH_INFO`, `CONTENT_LENGTH`, `HTTP_CONTENT_*` en el entorno CGI
-* **Dónde:** `CgiHandler::buildEnv()` (`srcs/cgi/CgiHandler.cpp:287-373`), `Server::tryStartCgi()` (`srcs/server/Server.cpp:1277-1287`).
-* **Qué pasa:**
-  * `buildEnv` calcula `requestPath = scriptName + pathInfo` y exporta `PATH_INFO=requestPath`, es decir, la ruta completa del script, no la parte posterior al script. El comentario dice que se hizo así para satisfacer al `cgi_tester` oficial, pero rompe la semántica CGI/1.1 para scripts que esperan `PATH_INFO=/extra`. Es un punto que depende del *subject*/pruebas oficiales: no cambiarlo sin comprobar el `cgi_tester`.
-  * `CONTENT_LENGTH` solo se añade si `!request.body.empty()`. Un `POST` con `Content-Length: 0` (body vacío) no lleva `CONTENT_LENGTH=0`; algunos scripts fallan o esperan la variable.
-  * El bucle de cabeceras exporta también `HTTP_CONTENT_LENGTH` y `HTTP_CONTENT_TYPE`, duplicando las variables especiales `CONTENT_LENGTH` y `CONTENT_TYPE`. Revisar qué espera el *subject*/`cgi_tester`; lo habitual es no duplicar esas dos.
-  * `PATH_TRANSLATED` se construye como `scriptPath + pathInfo`; conviene revisar si debe ser `document_root + pathInfo` o la ruta traducida real.
-* **Propuesta:** Alinear con CGI/1.1 y con el `cgi_tester` oficial (probarlo antes de tocar); exportar `CONTENT_LENGTH=0` cuando haya header `Content-Length` o método con body; excluir `content-type`/`content-length` del bucle `HTTP_*` o documentar la decisión. Probar scripts que lean `PATH_INFO` y `CONTENT_LENGTH`.
+### 2.3 Timeouts CGI y de cliente
 
-### 2.6 `HEAD`/`DELETE` sobre CGI
-* **Dónde:** `Server::tryStartCgi()` (`srcs/server/Server.cpp:1234-1303`), `Server::processNextRequest()` (`:638`).
-* **Qué pasa:** `tryStartCgi()` se ejecuta para cualquier método permitido en una *location* con extensión CGI. Si una *location* CGI permite `DELETE` o `HEAD`, un `DELETE` puede acabar ejecutando el script en vez de borrar un fichero y un `HEAD` ejecuta el CGI; el resultado depende de la configuración. Para el caso normal `allowed_methods GET POST` no ocurre, pero es una decisión implícita que conviene validar.
-* **Propuesta:** Decidir y documentar si solo `GET`/`POST` pueden lanzar CGI; si no, al menos pruebas explícitas de `HEAD`/`DELETE` sobre recursos `.py`/`.bla`. En `prepareResponseForSending()` ya se elimina el body de `HEAD`, pero conviene comprobar que el `Content-Length` de un CGI sea el que tendría `GET`.
+- **Dónde:** `includes/cgi/CgiHandler.hpp:121` (`TIMEOUT_SECONDS = 10`), `Server::checkCgiTimeouts()` (`srcs/server/Server.cpp:1512-1542`), `Server::checkClientTimeouts()` (`srcs/server/Server.cpp:560-576`).
+- **Qué pasa:**
+  - El timeout CGI es fijo a 10 s. En pruebas de estrés con POST grandes y concurrencia puede matar CGIs legítimos (504).
+  - `checkClientTimeouts()` no excluye clientes con CGI activo. Si un CGI tarda más de `CLIENT_TIMEOUT` (30 s), se desconecta al cliente y se limpia el CGI, aunque su timeout propio fuera mayor. Hoy 10 < 30 oculta el problema, pero la interacción es frágil.
+  - El timeout expira llamando a `terminate()` que bloquea en `waitpid` (ver 1.1).
+- **Propuesta:** decidir si el timeout CGI debe ser configurable o suficientemente alto; no aplicar timeout de cliente mientras haya CGI pendiente o posponerlo; hacer la terminación no bloqueante. El subject no fija un valor concreto, pero exige que el servidor no se cuelgue indefinidamente.
+- **Afecta:** `CgiHandler`, `Server::checkCgiTimeouts`, `Server::checkClientTimeouts`.
+- **Prioridad:** alta / integración.
+
+### 2.4 `HEAD` y `DELETE` sobre recursos CGI
+
+- **Dónde:** `Server::tryStartCgi()` (`srcs/server/Server.cpp:1234-1303`), `Server::processNextRequest()` (`srcs/server/Server.cpp:638`), `Server::prepareResponseForSending()` (`srcs/server/Server.cpp:1172-1193`).
+- **Qué pasa:** `tryStartCgi()` no restringe el método: si una location tiene CGI y `allowed_methods` incluye `DELETE` o `HEAD`, un `DELETE` ejecuta el script en vez de seguir el flujo de borrado, y un `HEAD` ejecuta el CGI con `REQUEST_METHOD=HEAD`. Con `GET POST` (configuración normal de CGI) no ocurre, pero es una decisión implícita.
+- **Estado actual de HEAD:** `isMethodAllowed()` solo permite HEAD si está declarado explícitamente en `allowed_methods`; en `prepareResponseForSending()` se elimina el body de HEAD conservando cabeceras, incluido `Content-Length`. No hay prueba específica de HEAD sobre CGI.
+- **Propuesta:** decidir y documentar si solo `GET`/`POST` lanzan CGI; si se permite `HEAD` CGI, asegurar que el script se ejecute y que el body se descarte sin romper `Content-Length`; probar `DELETE` sobre una location CGI.
+- **Afecta:** `Server::tryStartCgi`, configuración, pruebas.
+- **Prioridad:** media / integración.
+
+### 2.5 Detalles del entorno CGI: `PATH_INFO`, `CONTENT_LENGTH`, `HTTP_CONTENT_*`
+
+- **Dónde:** `CgiHandler::buildEnv()` (`srcs/cgi/CgiHandler.cpp:287-373`), `Server::tryStartCgi()` (`srcs/server/Server.cpp:1277-1287`).
+- **Qué pasa:**
+  - **`PATH_INFO`:** actualmente se exporta como `scriptName + pathInfo` (la ruta completa del recurso), no como el sufijo posterior al script. El código lo documenta como necesario para el `cgi_tester` oficial.
+  - **`CONTENT_LENGTH`:** solo se añade si el body no está vacío. Un `POST` con body vacío (`Content-Length: 0`) no lleva `CONTENT_LENGTH=0`.
+  - **Duplicidad `HTTP_CONTENT_*`:** el bucle recorre todas las cabeceras y también emite `HTTP_CONTENT_LENGTH` y `HTTP_CONTENT_TYPE`, duplicando las variables especiales `CONTENT_LENGTH` y `CONTENT_TYPE`.
+  - **`PATH_TRANSLATED`:** se compone `scriptPath + pathInfo`; conviene confirmar si es la traducción esperada por el subject/scripts.
+  - **`SERVER_NAME`/`SERVER_PORT`:** se derivan de `Host`; en HTTP/1.0 sin `Host` quedan vacío/80.
+- **Propuesta:**
+  - Mantener `PATH_INFO` actual si el `cgi_tester` oficial lo exige, pero documentarlo y probar scripts que usen `PATH_INFO`; si se cambia a semántica CGI estricta, revalidar el tester oficial.
+  - Exportar `CONTENT_LENGTH` (al menos `0`) cuando haya cabecera `Content-Length` o método con body.
+  - Excluir `content-type`/`content-length` del bucle `HTTP_*` o justificar la duplicidad según el subject.
+  - Comprobar `SERVER_NAME`/`SERVER_PORT` en peticiones sin `Host`.
+- **Afecta:** `CgiHandler::buildEnv`, `Server::tryStartCgi`.
+- **Prioridad:** media / depende del subject.
+
+### 2.6 Escape por enlaces simbólicos
+
+- **Dónde:** `Server::tryStartCgi()` (`srcs/server/Server.cpp:1261-1276`), `utils::normalizePath()` (`srcs/pathUtils.cpp`).
+- **Qué pasa:** `normalizePath()` resuelve `.` y `..` y rechaza salir del root, pero no resuelve symlinks. Un enlace simbólico colocado dentro del root puede apuntar a un script fuera del root y `stat()`/`execve()` lo seguirán.
+- **Restricción del subject:** la lista de funciones externas no incluye `fstat`, `lstat`, `realpath` ni `readlink`; `unlink`/`rmdir` tampoco. No se debe prometer una solución con funciones no permitidas. Verificar si alguna alternativa permitida (`open`/`access`/`stat`/`chdir`) permite mitigarlo sin romper el subject.
+- **Propuesta:** documentarlo como limitación conocida o validar con el equipo/evaluador; no afirmar que la protección ante symlinks está resuelta.
+- **Afecta:** `pathUtils`, `Server::tryStartCgi`.
+- **Prioridad:** riesgo de seguridad / depende del subject.
+
+### 2.7 Validación de salida CGI malformada y cabeceras con controles
+
+- **Dónde:** `CgiHandler::splitOutput()` (`srcs/cgi/CgiHandler.cpp:391-432`), `HTTPResponse` (serialización) y `Server::buildCgiResponse()`.
+- **Qué pasa:** además de los duplicados (1.7), `splitOutput()` no rechaza líneas sin `:`, no valida nombres/valores ni caracteres de control; una salida CGI malformada puede acabar como respuesta HTTP inválida en lugar de error controlado. `splitOutput()` devuelve `true` siempre y el llamador no comprueba nada.
+- **Propuesta:** validar cabeceras CGI, retornar un estado de error y que `buildCgiResponse()` responda 500 (o descarte cabeceras inválidas) según la política elegida. Probar con CGI que devuelve cabeceras malformadas, valores con `\r`/controles y body sin cabeceras (este último caso debe seguir tratándose como body si el subject lo permite).
+- **Afecta:** `CgiHandler::splitOutput`, `Server::buildCgiResponse`.
+- **Prioridad:** alta / robustez.
 
 ---
 
-## 3. Puntos correctos / ya cubiertos
+## 3. Problemas de integración
 
-* **Separación conceptual:** `CgiHandler` no depende de `Config`/`HTTPRequest`; `Server` construye `HTTPResponse`.
-* `tryStartCgi()` hace `findLocation()`, `EffectiveConfig`, comprobación de extensión, `stat()` de fichero regular y normalización con `pathUtils::normalizePath()` que rechaza `..` fuera del `root`.
-* Métodos no permitidos devuelven `405` con `Allow` (fuera de CGI); el *HTTP parser* separa *query string* y valida cabeceras.
-* `POLLNVAL` en CGI se atiende; `disconnectClient()` llama a `cleanupCgi()`; `cleanupCgi` marca los *fds* como `-1` y `delete` llama a `terminate()`.
-* `writeToStdin` maneja escrituras parciales con `_bodyBytesSent`; `readFromStdout` acumula lecturas y el servidor llama a `readFromStdout` también con `POLLHUP` para drenar `stdout`.
-* `buildCgiResponse` recalcula `Content-Length` y no confía en el del CGI; `splitOutput` detecta separadores `\r\n\r\n` y `\n\n`.
-* En `Server::runLoop` se evita procesar una segunda petición mientras hay CGI activo y se conserva el orden; las peticiones *pipelined* se procesan después de resetear el cliente en `writeToClient`.
-* `CgiHandler::start()` limpia los pipes si falla `pipe()`/`fork()`; `terminate()` es idempotente en el caso normal (aunque con los problemas de `waitpid`/`kill` anteriores).
-* `HTTPRequestParser` ya tiene una política de duplicados para peticiones (no se debe reutilizar directamente en respuestas CGI; `Set-Cookie` necesita tratamiento propio).
-
----
-
-## 4. Depende del *subject* / no tocar sin contrastar
-
-1. **`PATH_INFO` completo vs sufijo:** El `cgi_tester` oficial exige que `PATH_INFO` coincida con la ruta de `REQUEST_URI`; CGI/1.1 espera el sufijo posterior al script. Hay que decidir según la evaluación y probar con el `cgi_tester` antes de cambiarlo.
-2. **Enlaces simbólicos:** `normalizePath()` no resuelve *symlinks*; un enlace dentro del `root` puede apuntar fuera y `stat`/`execve` lo siguen. El propio prompt ya lo señala como pendiente; no afirmar que está resuelto si `lstat`/`realpath` no están permitidos por el *subject*. Documentarlo como limitación o validar con funciones permitidas.
-3. **Cabeceras CGI duplicadas y `Set-Cookie`:** Decidir si se tolera, se combina o se rechaza una salida CGI incorrecta; no está claro que el *subject* exija rechazarla. Lo que sí conviene es no perder cookies válidas.
-4. **`HTTP_CONTENT_TYPE`/`HTTP_CONTENT_LENGTH`:** Verificar si el `cgi_tester` oficial espera esas variables o solo `CONTENT_TYPE`/`CONTENT_LENGTH`; no duplicar a ciegas.
-5. **Timeout CGI fijo de 10 s:** El *subject* no fija un valor; si el *stress* de la evaluación usa CGIs lentos, valorar hacerlo configurable o aumentarlo sin romper la respuesta de error `504`.
+1. **`finishCgi`/`failCgi`/`checkCgiTimeouts` y páginas de error configuradas:** ya descrito en 1.9. Hay que decidir dónde guardar la configuración efectiva mientras el CGI está activo sin acoplar `CgiHandler` a `Config`.
+2. **`HTTPResponse` y cabeceras múltiples:** cambiar la representación de cabeceras afecta a todos los constructores de respuestas (`Server`, CGI, errores, redirects, autoindex) y a `serialize()`/`serializeWithoutBody()`. No cambiar sin justificar, pero para `Set-Cookie` actualmente hay una limitación real.
+3. **Pipelining y buffer de recepción durante CGI:** `readFromClient()` sigue leyendo y acumulando en `recvBuffer` mientras hay CGI activo para evitar busy loop con `POLLIN`. Mantiene el orden y no procesa la segunda petición hasta terminar la primera, pero no hay límite de acumulación (2.1). Definir si se debe dejar de leer temporalmente, limitar o cerrar.
+4. **Timeout de cliente vs CGI:** descrito en 2.3; la gestión de timeouts está separada entre `checkClientTimeouts()` y `checkCgiTimeouts()` y comparten cliente/fd sin coordinación explícita.
+5. **Salida CGI con `Content-Length`:** la condición de fin de lectura está acoplada únicamente a EOF en `CgiHandler`; el subject menciona `content_length` de la salida. Conviene desacoplar “lectura completa” y “proceso recogido”.
+6. **Despacho de métodos a CGI:** `tryStartCgi` se llama antes de `handleRequest` para cualquier método permitido; revisar `HEAD`/`DELETE` (2.4).
+7. **`Content-Type` duplicado / `HTTP_CONTENT_*`:** el parser de peticiones normaliza y combina cabeceras duplicadas, pero el entorno CGI debe tener su propia política; no reutilizar `handleDuplicateHeader()` sin analizar `Set-Cookie` y cabeceras de respuesta.
+8. **Dependencias de fds heredados:** `Server` crea sockets en `ServerSocket` y ficheros en `Client`; si se decide `FD_CLOEXEC`, hay que aplicarlo en todos los puntos de creación y revisar `dup2()`/pipes.
 
 ---
 
-## 5. Orden de implementación recomendado
+## 4. Mejoras recomendables
 
-1. **Bloqueos y procesos:** `reapChild()` con `WNOHANG`/`EINTR`, separar EOF de recogida, `terminate()` sin bloquear, comprobar `kill`/`waitpid`.
-2. **Arranque seguro del hijo:** `setupParent()` con `F_GETFL`/`F_SETFL` y errores, `dup2()` comprobado, cierre/`CLOEXEC` de descriptores heredados, `SIGPIPE` a `SIG_DFL`.
-3. **Pipes:** Manejo correcto de `POLLHUP`/`POLLERR` en `stdin`, cierre de `stdin` y retirada de `poll`, `write()` sin progreso, memoria acotada de `stdout`/`pending`/`recvBuffer`.
-4. **Salida CGI:** Validación estricta de `Status`, cabeceras malformadas/duplicadas, `Set-Cookie` múltiples (impacto en `HTTPResponse`), filtrado de *hop-by-hop* y páginas de error configuradas.
-5. **Entorno/HTTP:** Revisar `PATH_INFO`, `CONTENT_LENGTH`, `HTTP_CONTENT_*`, intérprete relativo, política `HEAD`/`DELETE` sobre CGI y timeout de cliente/CGI.
-6. **Pruebas de regresión:** Añadir a `make test` casos de CGI que cierra `stdout` y sigue vivo, CGI que cierra `stdin` antes de leer todo, salida CGI enorme, dos `Set-Cookie`, cabeceras malformadas, `Status` inválido, `Content-Length` erróneo, CGI lento + cliente timeout, *pipelining* detrás de CGI y `HEAD` CGI.
+- **Buffers de lectura CGI:** `CgiHandler::readFromStdout()` usa `char buffer[4096]`; usar un bloque mayor reduce syscalls y mejora throughput sin cambiar la lógica.
+- **Liberar memoria antes:** tras enviar todo el body al stdin se puede liberar `_pendingBody` (hoy se conserva hasta destruir el handler); evitar copias del body en `tryStartCgi`/`buildCgiResponse`.
+- **`envToArgv()`:** reserva memoria con `new` sin comprobar `NULL`; en el hijo se libera al hacer `execve`/`_exit`, pero se puede documentar/considerar asignación en el padre o comprobar. (No es fuga del proceso servidor).
+- **`stderr` del CGI:** hereda el stderr del servidor; podría saturar/mezclar logs. Valorar redirigir a `/dev/null` o a un destino controlado si el subject lo permite.
+- **Error de `execve()` y estado de salida:** hoy la única señal es “salida vacía → 500”. Si el script imprime algo y luego falla, se responde como éxito; si se quiere distinguir, usar el estado de `waitpid` (sin bloquear) y decidir política (cuidado con scripts que devuelven códigos no nulos tras responder).
+- **Tests de regresión:** añadir a `make test`/manuales: CGI que cierra stdout y sigue vivo (waitpid), CGI que cierra stdin antes de leer todo, CGI con `Content-Length` y sin cerrar stdout, dos `Set-Cookie`, cabeceras CGI duplicadas/malformadas, `Status` inválido (`404abc`, `999`, `40`), `Content-Type` duplicado, `Connection`/`Transfer-Encoding` emitidos por CGI, salida CGI enorme, CGI lento + timeout de cliente, pipelining detrás de CGI, `HEAD` CGI y `DELETE` sobre location CGI.
+- **Revisar función `getCgiByFd()`:** recorre todo el mapa por cada fd de `poll()`; no es un bug, pero con muchos CGIs podría ser coste O(n); un mapa fd→cliente lo haría O(1).
+
+---
+
+## 5. Aspectos correctos / que conviene mantener
+
+- Separación conceptual: `CgiHandler` no depende de `Config`/`HTTPRequest`; `Server` transforma la salida en `HTTPResponse`.
+- `tryStartCgi()` resuelve location/`EffectiveConfig`, comprueba extensión, `stat()` de fichero regular y normaliza con `pathUtils::normalizePath()` (bloqueo de `..` fuera del root).
+- Métodos no permitidos devuelven 405 con cabecera `Allow` (fuera de CGI).
+- `closed pipe`/desconexión: `disconnectClient()` llama a `cleanupCgi()`; `cleanupCgi` quita fds del `poll()` y `delete` del handler ejecuta `terminate()`.
+- `writeToStdin()` controla escrituras parciales con `_bodyBytesSent` y cierra stdin cuando termina el body o si está vacío al arrancar.
+- `readFromStdout()` acumula lecturas; `Server::handleCgiEvent()` llama a `readFromStdout()` también ante `POLLIN | POLLHUP` para drenar stdout antes de EOF.
+- `buildCgiResponse()` recalcula `Content-Length` con el body real y no confía en el del CGI; `splitOutput()` soporta `\r\n\r\n` y `\n\n`.
+- `Server::runLoop()` evita procesar una segunda petición mientras el CGI sigue activo y conserva el orden; las peticiones pipelined quedan en `recvBuffer` y se procesan al resetear el cliente en `writeToClient()`.
+- `CgiHandler::start()` limpia los pipes si fallan `pipe()`/`fork()`; `terminate()` es idempotente en el caso normal (salvo los problemas de `waitpid`/`kill` descritos).
+- `CgiHandler` ya des-chunkea el body antes de enviarlo al CGI (el parser HTTP lo entrega normalizado) y ejecuta el script en su directorio con `chdir(scriptDir)`.
+- `HTTPRequestParser` ya tiene política de duplicados para peticiones HTTP (distinta de la salida CGI; no se debe reutilizar sin más).
+
+---
+
+## 6. Contraste con el subject (`Webserv.pdf`, 09.2026)
+
+1. **Funciones externas permitidas:** `fcntl` está en la lista; la nota de macOS permite `F_SETFL`, `O_NONBLOCK` y `FD_CLOEXEC` (no otros flags). `fstat` **no** está permitido; `unlink`/`rmdir` tampoco aparecen; `lstat`/`realpath`/`readlink` no están en la lista. Por tanto:
+   - La propuesta de `FD_CLOEXEC` es compatible en principio, verificando la restricción de flags según plataforma.
+   - No proponer `fstat`, `unlink`, `rmdir`, `realpath` ni `lstat` como solución obligatoria.
+   - **Ojo adicional (fuera del alcance CGI):** el código usa funciones como `getpeername`, `inet_ntoa`, `time`, `difftime`, `remove` o `getenv` (debug) que no figuran en la lista del subject; conviene que el equipo verifique si el evaluador considera que las funciones de la biblioteca estándar quedan fuera de esa lista o si solo se aplica a syscalls. No es un fallo de CGI, pero es un riesgo de cumplimiento del subject.
+2. **CGI y `PATH_INFO`:** el subject exige que *“the full request and arguments provided by the client must be available to the CGI”*; no fija que `PATH_INFO` sea solo el sufijo posterior al script. El `cgi_tester` oficial exige que `PATH_INFO` exista y coincida con la ruta de `REQUEST_URI` (sin query), por lo que el comportamiento actual (`PATH_INFO` = ruta completa) es coherente con la evaluación oficial; documentarlo y no cambiarlo a la semántica CGI estricta sin revalidar el tester.
+3. **Salida CGI y `Content-Length`:** el subject dice: *“If no content_length is returned from the CGI, EOF will mark the end of the returned data.”* Esto respalda revisar 1.10: si el CGI sí devuelve `Content-Length`, el servidor puede completar la lectura con esa longitud sin esperar necesariamente EOF; si no, EOF marca el final.
+4. **Ejecución en directorio correcto:** cumplido (`chdir(scriptDir)`); mantenerlo.
+5. **Des-chunking del body CGI:** cumplido por el parser HTTP antes de `tryStartCgi`; mantener.
+6. **Respuesta HTTP:** el servidor debe construir el framing y no fiarse del `Content-Length` CGI; actualmente se recalcula (correcto). Revisar en cambio las cabeceras hop-by-hop reenviadas (2.2).
+7. **Páginas de error:** el subject exige páginas de error por defecto si no se proporcionan; el servidor las tiene. Los errores CGI deberían ser coherentes con las `error_page` configuradas (1.9).
+8. **No bloquear / `poll()` / `errno`:** las mejoras propuestas deben mantener una única `poll()` principal, pipes no bloqueantes, I/O solo tras eventos de `poll()` y no usar `errno` para decidir flujo tras `read/write/recv/send`. Los cambios de `waitpid`/`kill`/`fcntl` son compatibles con funciones permitidas (`waitpid`, `kill`, `signal`, `fcntl`, `close`).
+9. **Timeout CGI:** el subject no manda un valor fijo; debe evitar cuelgues indefinidos. Valorar subir/hacer configurable el timeout si los CGIs legítimos o el stress lo necesitan, sin bloquear el bucle.
+10. **Bonuses:** el subject propone cookies/sesión y múltiples tipos de CGI. El servidor soporta varios intérpretes por location (Python, shell, `cgi_tester` en nuestras pruebas), pero las múltiples `Set-Cookie` están limitadas por `HTTPResponse` (1.7); las sesiones dependen del CGI y no hay almacén de sesiones propio en el servidor.
+11. **README en inglés:** el subject exige que `README.md` esté en inglés; la sección `### Pruebas automáticas` añadida en español debería pasarse a inglés antes de la evaluación (observación adicional detectada al revisar el PDF, no relacionada con CGI).
+
+---
+
+## 7. Orden de implementación propuesto
+
+### Fase 1 — Bugs y bloqueos (imprescindible)
+1. `waitpid()` no bloqueante (`WNOHANG`/`EINTR`), separar EOF de recogida, comprobar `kill()` y estado de salida.
+2. `setupParent()` con `F_GETFL`/`F_SETFL` y comprobación de errores; `start()` debe limpiar y fallar coherentemente.
+3. Comprobar `dup2()` en `runChild()`; `SIGPIPE` a `SIG_DFL` en el hijo.
+4. Cerrar stdin y retirar del `poll()` ante `POLLHUP`/`POLLERR`; evitar bucles de escritura sin progreso.
+5. `FD_CLOEXEC` en descriptores del servidor y no heredar fds innecesarios.
+
+### Fase 2 — Corrección HTTP/CGI
+1. `splitOutput()`/`buildCgiResponse()`: validación y normalización de cabeceras, duplicados y `Set-Cookie` múltiples (impacto en `HTTPResponse`).
+2. `Status:` estricto y coherencia con `HTTPStatus`.
+3. Filtrar cabeceras hop-by-hop y revisar `Location`.
+4. Errores CGI con `createErrorResponse()` y `error_page`.
+5. Terminar lectura con `Content-Length` CGI si procede, manteniendo recogida no bloqueante del hijo.
+
+### Fase 3 — Entorno, límites y política
+1. `CONTENT_LENGTH=0`, revisar duplicidad `HTTP_CONTENT_*`, `PATH_INFO` según `cgi_tester`, `SERVER_NAME`/`SERVER_PORT` sin `Host`.
+2. Intérprete relativo: resolver antes del `chdir()` o exigir absoluto.
+3. Límite de salida CGI y de `recvBuffer` pendiente; liberar `_pendingBody`; reducir copias.
+4. Coordinar timeout CGI con `checkClientTimeouts()`; revisar `HEAD`/`DELETE` sobre CGI y `error_page`.
+5. Documentar protección de symlinks como limitación/dependencia del subject.
+
+### Fase 4 — Pruebas de regresión
+Añadir a `make test` o pruebas manuales los casos de la sección 4 y los del punto 15 de `preguntitas.md`: CGI que cierra stdout y sigue vivo, cierre temprano de stdin, salida con `Content-Length` sin cerrar stdout, cookies múltiples, cabeceras duplicadas/malformadas, `Status` inválido, `Connection`/`Transfer-Encoding` desde CGI, salida muy grande, timeout + siguiente petición keep-alive, pipelining tras CGI, `HEAD` CGI y `DELETE` sobre location CGI.
