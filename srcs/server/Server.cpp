@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/15 18:00:01 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/16 19:01:44 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -1432,16 +1432,19 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 
 	if (revents & (POLLIN | POLLHUP))
 		cgi->readFromStdout();
+
+	if (cgi->getStdoutFd() == -1) // SI el CGI ya ha terminado de enviar la salida (o no habia salida) pero aun no ha terminado el proceso, lo dejamos en espera de que termine para recogerlo y construir la respuesta.
+		removePollFd(fd);
+	
 	if (cgi->isComplete())
 	{
-		removePollFd(fd);
 		finishCgi(clientFd);
+		return;
 	}
-	else if (revents & POLLERR)
-	{
-		removePollFd(fd);
+	
+	if (revents & POLLERR)
 		failCgi(clientFd, INTERNAL_SERVER_ERROR);
-	}
+
 }
 
 /**
@@ -1590,8 +1593,9 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 		{
 			std::istringstream statusStream(it->second);
 			int code = 0;
-			statusStream >> code;
-			if (code >= 100 && code <= 599)
+			std::string extra;
+
+			if ((statusStream >> code) && code >= 100 && code <= 599 && !(statusStream >> extra)) // Si el status es un numero valido y no hay nada mas en la linea, lo usamos como codigo de estado.
 				status = static_cast<HTTPStatus>(code);
 			continue;
 		}

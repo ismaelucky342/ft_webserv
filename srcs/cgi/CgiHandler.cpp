@@ -67,6 +67,8 @@ bool CgiHandler::start(const Request &request, const std::string &interpreterPat
 void CgiHandler::runChild(const Request &request, const std::string &interpreterPath,
 						  int inPipe[2], int outPipe[2]) const
 {
+	signal(SIGPIPE, SIG_DFL);
+
 	dup2(inPipe[0], STDIN_FILENO);
 	dup2(outPipe[1], STDOUT_FILENO);
 	close(inPipe[0]);
@@ -197,7 +199,7 @@ void CgiHandler::readFromStdout()
 		// si el CGI no manda Content-Length, este EOF es lo que marca el
 		// final de la respuesta.
 		closeStdout();
-		if (!reapChild())
+		if (reapChild())
 			_state = DONE;
 	}
 	// n < 0: nada listo todavia, reintento en el siguiente POLLIN.
