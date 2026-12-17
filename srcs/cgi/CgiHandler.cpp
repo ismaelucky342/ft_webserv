@@ -54,7 +54,11 @@ bool CgiHandler::start(const Request &request, const std::string &interpreterPat
 		// runChild() nunca vuelve: o hace execve, o termina con _exit(1).
 	}
 
-	setupParent(pid, inPipe, outPipe, request);
+	if (!setupParent(pid, inPipe, outPipe, request))
+	{
+		terminate();
+		return false;
+	}
 	return true;
 }
 
@@ -69,8 +73,10 @@ void CgiHandler::runChild(const Request &request, const std::string &interpreter
 {
 	signal(SIGPIPE, SIG_DFL);
 
-	dup2(inPipe[0], STDIN_FILENO);
-	dup2(outPipe[1], STDOUT_FILENO);
+	if (dup2(inPipe[0], STDIN_FILENO) == -1)
+		_exit(1);
+	if (dup2(outPipe[1], STDOUT_FILENO) == -1)
+		_exit(1);
 	close(inPipe[0]);
 	close(inPipe[1]);
 	close(outPipe[0]);
@@ -117,17 +123,20 @@ void CgiHandler::runChild(const Request &request, const std::string &interpreter
  * no bloqueante (asi lo exige el subject para cualquier fd que pase por
  * poll()) y dejo el objeto listo para que el server lo integre en su loop.
  */
-void CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request)
+bool CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request)
 {
 	close(inPipe[0]);
 	close(outPipe[1]);
 
-	fcntl(inPipe[1], F_SETFL, O_NONBLOCK);
-	fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
-
-	_pid = childPid;
 	_stdinFd = inPipe[1];
 	_stdoutFd = outPipe[0];
+	_pid = childPid;
+
+	if (fcntl(_stdinFd, F_SETFL, O_NONBLOCK) == -1)
+		return false;
+	if (fcntl(_stdoutFd, F_SETFL, O_NONBLOCK) == -1)
+		return false;
+
 	_pendingBody = request.body;
 	_bodyBytesSent = 0;
 	_state = RUNNING;
@@ -137,6 +146,8 @@ void CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], cons
 	// el CGI vea EOF inmediatamente en su primera lectura.
 	if (_pendingBody.empty())
 		closeStdin();
+
+	return true;
 }
 
 int CgiHandler::getStdinFd() const

@@ -135,7 +135,7 @@ private:
 	// Codigo que se ejecuta unicamente en el proceso padre justo despues
 	// del fork: cierra los extremos de los pipes que no le corresponden,
 	// pone los suyos en no bloqueante y deja el objeto listo para el poll().
-	void setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request);
+	bool setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request);
 
 	void closeStdin();
 	void closeStdout();
