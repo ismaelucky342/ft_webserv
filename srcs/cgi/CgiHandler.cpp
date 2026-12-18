@@ -164,28 +164,29 @@ int CgiHandler::getStdoutFd() const
  * Escribo un trozo del body pendiente. Solo debo llamar a esto tras
  * recibir POLLOUT del poll() principal sobre getStdinFd().
  */
-void CgiHandler::writeToStdin()
+CgiHandler::StdinWriteResult CgiHandler::writeToStdin()
 {
 	if (_stdinFd == -1)
-		return;
+		return STDIN_WRITE_HANDLED;
 
 	size_t remaining = _pendingBody.size() - _bodyBytesSent;
 	if (remaining == 0)
 	{
 		closeStdin();
-		return;
+		return STDIN_WRITE_HANDLED;
 	}
 
 	ssize_t n = write(_stdinFd, _pendingBody.c_str() + _bodyBytesSent, remaining);
-	if (n > 0)
-		_bodyBytesSent += static_cast<size_t>(n);
-
+	if (n < 0)
+		return STDIN_WRITE_RETRY; // significa “no decido usando errno; vuelvo al bucle y dejo que el siguiente poll() indique si se puede reintentar o si aparece POLLERR”.
+	if (n == 0)
+		return STDIN_WRITE_FAILED; // write() con cero bytes y body pendiente no hizo ningún progreso, así que se trata como fallo.
+	
+	_bodyBytesSent += static_cast<size_t>(n);
 	if (_bodyBytesSent == _pendingBody.size())
 		closeStdin();
 
-	// Si n <= 0 (EAGAIN u otro caso), no hago nada: el subject prohibe
-	// mirar errno tras un write, asi que simplemente espero al siguiente
-	// POLLOUT para reintentar.
+	return STDIN_WRITE_HANDLED;
 }
 
 /**

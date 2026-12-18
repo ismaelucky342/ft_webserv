@@ -41,6 +41,13 @@ public:
 		TIMED_OUT
 	};
 
+	enum StdinWriteResult
+	{
+		STDIN_WRITE_HANDLED,
+		STDIN_WRITE_RETRY,
+		STDIN_WRITE_FAILED
+	};
+
 	// Guardo aqui lo minimo que necesito para lanzar un CGI, desacoplado
 	// de HTTPRequest/Config. Cuando conecte esto con el resto del server,
 	// simplemente relleno esta struct a partir de esas clases reales.
@@ -76,7 +83,7 @@ public:
 	// Escribo un trozo del body pendiente al pipe de stdin.
 	// OJO: solo debo llamar a esto cuando poll() marque POLLOUT en getStdinFd().
 	// Cierro el fd automaticamente en cuanto ya no queda body por mandar.
-	void writeToStdin();
+	StdinWriteResult writeToStdin();
 
 	// Leo del pipe de stdout y acumulo en el buffer interno.
 	// OJO: solo debo llamar a esto cuando poll() marque POLLIN en getStdoutFd().
@@ -100,6 +107,11 @@ public:
 	// Mato el proceso si sigue vivo, lo recojo y cierro los fds que queden
 	// abiertos. Es idempotente y lo llamo tambien desde el destructor.
 	void terminate();
+
+	// Cierro el pipe de stdin (si sigue abierto) para que el CGI vea EOF.
+	// Lo ponemos publico para poder cerrarlo desde el server en caso de que
+	// el CGI cierre el stdin sin terminar el proceso.
+	void closeStdin();
 
 	// Separo la salida cruda del CGI en headers + body, siguiendo el
 	// formato CGI estandar (cabeceras, linea en blanco, body). Si el
@@ -137,7 +149,6 @@ private:
 	// pone los suyos en no bloqueante y deja el objeto listo para el poll().
 	bool setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request);
 
-	void closeStdin();
 	void closeStdout();
 	bool reapChild(bool blocking = false);
 

@@ -74,6 +74,14 @@ def suite_get_cgi(runner, env):
         require_contains(response, "STATUS_BODY")
         return "la cabecera CGI Status: 404 se traduce a 404 HTTP"
 
+    def test_invalid_status_header():
+        response = call(
+            env, "a", "GET", "/cgi-bin/invalid_status.py",
+            follow_redirects=False,
+        )
+        require_status(response, 500)
+        return "una cabecera CGI Status mal formada devuelve 500"
+
     def test_redirect_status():
         response = call(env, "a", "GET", "/cgi-bin/redirect.py", follow_redirects=False)
         require_status(response, 302)
@@ -115,6 +123,8 @@ def suite_get_cgi(runner, env):
     runner.check("GET CGI inexistente devuelve 404", test_missing_script)
     runner.check("CGI devuelve cabeceras propias y Set-Cookie", test_custom_headers)
     runner.check("CGI con cabecera Status: 404", test_status_header)
+    runner.check("CGI con cabecera Status mal formada devuelve 500",
+                 test_invalid_status_header)
     runner.check("CGI con Status 302 + Location", test_redirect_status)
     runner.check("flujo de cookies Set-Cookie / Cookie", test_cookie_flow)
     runner.check("múltiples tipos de CGI (Python y shell)", test_multiple_cgi_types)

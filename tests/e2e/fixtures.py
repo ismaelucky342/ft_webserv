@@ -154,6 +154,12 @@ print("Content-Type: text/plain")
 print()
 print("STATUS_BODY")
 '''
+        invalid_status_script = '''#!/usr/bin/env python3
+print("Status: 404aa")
+print("Content-Type: text/plain")
+print()
+print("INVALID_STATUS_BODY")
+'''
         redirect_script = '''#!/usr/bin/env python3
 print("Status: 302 Found")
 print("Location: /new.html")
@@ -193,6 +199,7 @@ echo "SHELL_CGI_OK"
         _write_file(cgi_dir / "error.py", error_script, executable=True)
         _write_file(cgi_dir / "infinite.py", infinite_script, executable=True)
         _write_file(cgi_dir / "status.py", status_script, executable=True)
+        _write_file(cgi_dir / "invalid_status.py", invalid_status_script, executable=True)
         _write_file(cgi_dir / "redirect.py", redirect_script, executable=True)
         _write_file(cgi_dir / "headers.py", headers_script, executable=True)
         _write_file(cgi_dir / "cookie.py", cookie_script, executable=True)

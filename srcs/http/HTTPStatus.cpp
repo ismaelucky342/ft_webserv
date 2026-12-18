@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/14 12:51:31 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/18 17:37:58 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/18 10:32:47 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -30,6 +30,8 @@ std::string getStatusMessage(HTTPStatus status)
 		return "No Content";
 	case MOVED_PERMANENTLY:
 		return "Moved Permanently";
+	case FOUND:
+		return "Found";
 	case BAD_REQUEST:
 		return "Bad Request";
 	case FORBIDDEN:
@@ -118,6 +120,8 @@ HTTPStatus stringToHTTPStatus(const std::string &statusString)
 		return NO_CONTENT;
 	else if (statusString == "301")
 		return MOVED_PERMANENTLY;
+	else if (statusString == "302")
+		return FOUND;
 	else if (statusString == "400")
 		return BAD_REQUEST;
 	else if (statusString == "403")

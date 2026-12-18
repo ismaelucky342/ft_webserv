@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/16 19:01:44 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/18 11:11:18 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -1423,14 +1423,29 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 
 	if (isStdin)
 	{
-		if (revents & (POLLOUT | POLLHUP | POLLERR))
-			cgi->writeToStdin();
+		// El CGI puede cerrar su stdin antes de que terminemos de enviar el body.
+		// En este extremo de escritura suele notificarse con POLLERR; contemplamos
+		// POLLHUP como caso defensivo. Cerramos y retiramos el fd, pero no el proceso.
+		if (revents & (POLLHUP | POLLERR)) 
+		{
+			cgi->closeStdin();
+			removePollFd(fd);
+			return;
+		}
+		if (revents & POLLOUT)
+		{
+			if (cgi->writeToStdin() == CgiHandler::STDIN_WRITE_FAILED)
+			{
+				failCgi(clientFd, INTERNAL_SERVER_ERROR);
+				return;
+			}
+		}
 		if (cgi->getStdinFd() == -1) // El body ya se ha enviado entero (o no habia body).
 			removePollFd(fd);
 		return;
 	}
 
-	if (revents & (POLLIN | POLLHUP))
+	if (revents & (POLLIN | POLLHUP)) //El POLLHUP se puede dar si el CGI ha terminado de escribir la salida y ha cerrado el pipe, pero aun no ha terminado el proceso. Por eso, como puede haber salida pendiente de leer, no podemos asumir que el CGI ha terminado y debemos seguir leyendo hasta que nos devuelva 0 bytes (EOF).
 		cgi->readFromStdout();
 
 	if (cgi->getStdoutFd() == -1) // SI el CGI ya ha terminado de enviar la salida (o no habia salida) pero aun no ha terminado el proceso, lo dejamos en espera de que termine para recogerlo y construir la respuesta.
@@ -1584,6 +1599,7 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 
 	HTTPResponse response;
 	HTTPStatus status = OK;
+	bool invalidStatus = false;
 	bool hasContentType = false;
 
 	for (std::map<std::string, std::string>::const_iterator it = cgiHeaders.begin(); it != cgiHeaders.end(); ++it)
@@ -1592,11 +1608,23 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 		if (key == "status")
 		{
 			std::istringstream statusStream(it->second);
-			int code = 0;
-			std::string extra;
+			std::string codeText;
 
-			if ((statusStream >> code) && code >= 100 && code <= 599 && !(statusStream >> extra)) // Si el status es un numero valido y no hay nada mas en la linea, lo usamos como codigo de estado.
-				status = static_cast<HTTPStatus>(code);
+			if (statusStream >> codeText &&
+				codeText.size() == 3 &&
+				codeText.find_first_not_of("0123456789") == std::string::npos)
+			{
+				int code = (codeText[0] - '0') * 100
+						+ (codeText[1] - '0') * 10
+						+ (codeText[2] - '0');
+
+				if (code >= 100 && code <= 599)
+					status = static_cast<HTTPStatus>(code);
+				else
+					invalidStatus = true;
+			}
+			else
+				invalidStatus = true;
 			continue;
 		}
 		if (key == "content-type")
@@ -1605,6 +1633,9 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 			continue;
 		response.setHeader(it->first, it->second);
 	}
+
+	if (invalidStatus)
+		return createDefaultErrorPage(INTERNAL_SERVER_ERROR);
 
 	response.setStatusCode(status);
 	response.setStatusMessage(getStatusMessage(status));
