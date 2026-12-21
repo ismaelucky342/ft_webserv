@@ -16,8 +16,8 @@ Main features:
 - Configuration file with an nginx-like syntax: multiple `server` blocks,
   `location` blocks, virtual hosts, multiple listening interfaces/ports,
   custom error pages, redirects, `autoindex`, upload directories and CGI.
-- Static file serving with `GET`, file deletion with `DELETE` and CGI
-  execution with `POST` (HEAD is answered like GET but without a body).
+- Archivos estáticos con `GET`, borrado con `DELETE` y subidas o ejecución de CGI
+  con `POST`. `HEAD` devuelve las cabeceras de `GET`.
 - CGI/1.1 support (e.g. Python scripts) using non-blocking pipes.
 - HTTP/1.0 and HTTP/1.1, keep-alive and pipelining, chunked request bodies,
   `Content-Length` bodies, client body size limits, client timeouts and
@@ -64,6 +64,67 @@ curl -i http://127.0.0.1:8080/
 
 The provided evaluation binaries (`tester`, `cgi_tester`) can be executed
 after giving them execution permission (`chmod +x tester cgi_tester`).
+
+### Probar POST desde el navegador
+
+Desde la raíz del proyecto, arranca el servidor con [`webserv_post.conf`](webserv_post.conf).
+
+```sh
+make
+./webserv webserv_post.conf
+```
+
+Abre [http://127.0.0.1:8081/](http://127.0.0.1:8081/) y prueba los dos
+formularios. El límite por petición es de 1 MiB.
+
+- **Enviar texto** envía el cuerpo a `/post` y muestra `204 No Content`.
+- **Subir archivo** envía los bytes a `/uploads/<nombre>` y muestra `201 Created`.
+  Comprueba el archivo en `www/post/uploads/`, fuera del directorio público.
+  Repite la subida con el mismo nombre para obtener `409 Conflict`.
+
+### Subida de archivos con POST
+
+Habilita `POST` con `allowed_methods` y fija el directorio de destino con
+`upload_store`. El directorio debe existir, estar bajo control del administrador,
+ser escribible por el proceso de `webserv` y estar fuera de los directorios CGI.
+Esta configuración guarda `POST /uploads/ejemplo.txt` en
+`./demo-post/uploads/ejemplo.txt`. Como `root` también sitúa esa URL en el mismo
+archivo, `GET` puede recuperarlo.
+
+```nginx
+server {
+    listen 127.0.0.1:8081;
+    root ./demo-post;
+
+    location /uploads {
+        allowed_methods GET POST;
+        upload_store ./demo-post/uploads;
+    }
+}
+```
+
+Guarda la configuración como `post.conf` en la raíz del proyecto. Crea el
+directorio de subida y arranca el servidor.
+
+```sh
+mkdir -p ./demo-post/uploads
+make
+./webserv post.conf
+```
+
+Desde otra terminal, envía el contenido directamente en el cuerpo de la petición
+y recupera el archivo con `GET`.
+
+```sh
+curl -i --data-binary 'Contenido de ejemplo' http://127.0.0.1:8081/uploads/ejemplo.txt
+curl -i http://127.0.0.1:8081/uploads/ejemplo.txt
+```
+
+La subida devuelve `201 Created` respetando `client_max_body_size`. El nombre
+admite letras ASCII, números, guiones, guiones bajos y puntos interiores. Un
+nombre inválido devuelve `400 Bad Request` y un destino existente devuelve
+`409 Conflict`. Si la ruta permite `POST` y no tiene CGI ni `upload_store`, el
+servidor acepta la petición con `204 No Content`.
 
 ### Debug output
 

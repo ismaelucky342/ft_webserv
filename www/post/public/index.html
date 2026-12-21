@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Prueba de POST · ft_webserv</title>
+	<link rel="icon" href="data:,">
+	<style>
+		body { max-width: 32rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui; }
+		form { display: grid; gap: .5rem; margin: 1.5rem 0; }
+		input, textarea, button { min-width: 0; padding: .4rem; font: inherit; }
+		button { justify-self: start; }
+	</style>
+</head>
+<body>
+	<main>
+		<h1>Prueba de POST</h1>
+		<p>Límite por petición de 1 MiB.</p>
+		<noscript>Activa JavaScript para enviar las peticiones.</noscript>
+
+		<form method="post" action="/post">
+			<label for="body">Texto para <code>/post</code> (no se guarda)</label>
+			<textarea id="body" rows="3">¡Hola, webserv!</textarea>
+			<button disabled>Enviar texto</button>
+			<output></output>
+		</form>
+		<hr>
+		<form method="post" action="/uploads/">
+			<label for="file">Archivo para <code>/uploads/</code></label>
+			<input type="file" id="file" required>
+			<label for="filename">Nombre de destino</label>
+			<input id="filename" required maxlength="255" placeholder="ejemplo.txt"
+				pattern="[A-Za-z0-9_\-]([A-Za-z0-9_.\-]*[A-Za-z0-9_\-])?" aria-describedby="hint">
+			<small id="hint">Usa letras ASCII, números, guiones, guiones bajos y puntos interiores.</small>
+			<button disabled>Subir archivo</button>
+			<output></output>
+		</form>
+	</main>
+
+	<script>
+		const file = document.querySelector('#file');
+		const filename = document.querySelector('#filename');
+
+		/** Propone el nombre del archivo seleccionado como destino. */
+		file.onchange = function () {
+			filename.value = file.files[0]?.name ?? '';
+		};
+
+		/** Recibe el evento de envío y resuelve la promesa al mostrar el estado HTTP. */
+		async function sendPost(event) {
+			event.preventDefault();
+			const form = event.currentTarget;
+			const button = form.querySelector('button');
+			const output = form.querySelector('output');
+			const text = form.querySelector('textarea');
+			const url = text ? form.action : form.action + encodeURIComponent(filename.value);
+			const body = text ? text.value : file.files[0];
+
+			button.disabled = true;
+			output.value = 'Enviando…';
+			try {
+				const response = await fetch(url, { method: form.method, body, signal: AbortSignal.timeout(15000) });
+				output.value = response.status + ' ' + response.statusText;
+			} catch {
+				output.value = 'No se recibió respuesta del servidor.';
+			} finally {
+				button.disabled = false;
+			}
+		}
+
+		for (const form of document.forms) {
+			form.onsubmit = sendPost;
+			form.querySelector('button').disabled = false;
+		}
+	</script>
+</body>
+</html>

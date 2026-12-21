@@ -13,10 +13,9 @@
 #include "http/HTTPStatus.hpp"
 
 /**
- * Returns the status message for a given HTTP status code.
- * 
- * status: The HTTP status code.
- * @return The corresponding status message.
+ * Obtiene el mensaje que acompaña al código en la línea de estado HTTP.
+ * @param status Código de estado HTTP.
+ * @return Mensaje asociado al código.
  */
 std::string getStatusMessage(HTTPStatus status)
 {
@@ -40,6 +39,8 @@ std::string getStatusMessage(HTTPStatus status)
 		return "Method Not Allowed";
 	case REQUEST_TIMEOUT:
 		return "Request Timeout";
+	case CONFLICT:
+		return "Conflict";
 	case LENGTH_REQUIRED:
 		return "Length Required";
 	case CONTENT_TOO_LARGE:
@@ -62,10 +63,9 @@ std::string getStatusMessage(HTTPStatus status)
 }
 
 /**
- * Returns the error description for a given HTTP status code.
- *
- * @param status The HTTP status code.
- * @return The corresponding error description.
+ * Obtiene la descripción que se muestra en la página de error HTTP.
+ * @param status Código de estado HTTP.
+ * @return Descripción del error en español.
  */
 std::string getErrorDescription(HTTPStatus status)
 {
@@ -81,6 +81,8 @@ std::string getErrorDescription(HTTPStatus status)
 			return "El metodo HTTP utilizado no esta permitido para este recurso.";
 		case REQUEST_TIMEOUT:
 			return "El servidor ha tardado demasiado en recibir la solicitud.";
+		case CONFLICT:
+			return "La solicitud entra en conflicto con un recurso que ya existe.";
 		case LENGTH_REQUIRED:
 			return "La solicitud debe incluir la cabecera Content-Length.";
 		case CONTENT_TOO_LARGE:
@@ -103,10 +105,10 @@ std::string getErrorDescription(HTTPStatus status)
 }
 
 /**
- * Converts a string representation of an HTTP status code to its corresponding enum value.
- *
- * @param statusString The string representation of the HTTP status code.
- * @return The corresponding HTTPStatus enum value.
+ * Convierte un código de estado HTTP escrito en base decimal al valor del enum.
+ * @param statusString Código de estado como cadena.
+ * @return Valor de HTTPStatus que corresponde al código.
+ * @throws std::runtime_error Si el código no está reconocido.
  */
 HTTPStatus stringToHTTPStatus(const std::string &statusString)
 {
@@ -128,6 +130,8 @@ HTTPStatus stringToHTTPStatus(const std::string &statusString)
 		return METHOD_NOT_ALLOWED;
 	else if (statusString == "408")
 		return REQUEST_TIMEOUT;
+	else if (statusString == "409")
+		return CONFLICT;
 	else if (statusString == "411")
 		return LENGTH_REQUIRED;
 	else if (statusString == "413")

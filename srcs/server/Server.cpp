@@ -772,6 +772,12 @@ const Config *Server::getConfigFromHost(const std::string &host, const ServerSoc
 }
 
 
+/**
+ * Combina los valores del servidor y las directivas de la ruta seleccionada.
+ * @param config Configuración del servidor virtual.
+ * @param location Ruta seleccionada o NULL si no hay una coincidencia.
+ * @return Configuración aplicable a la petición, incluido el destino de subida si existe.
+ */
 EffectiveConfig Server::resolveConfig(const Config *config, const Location *location) const
 {
 	EffectiveConfig effective;
@@ -800,6 +806,11 @@ EffectiveConfig Server::resolveConfig(const Config *config, const Location *loca
 			effective.redirectCode = location->getRedirectCode();
 			effective.redirectTarget = location->getRedirectTarget();
 		}
+		if (location->hasUploadStore())
+		{
+			effective.uploadStore = location->getUploadStore();
+			effective.uploadLocationPath = location->getPath();
+		}
 		if (location->hasCgi())
 		{
 			effective.hasCgi = true;
@@ -811,13 +822,12 @@ EffectiveConfig Server::resolveConfig(const Config *config, const Location *loca
 }
 
 /**
- * Handles an HTTP request and generates an appropriate response.
- * 
- * @param request The HTTP request to handle.
- * @param config The configuration to use for handling the request.
- * @param fileFd The file descriptor of the file to send, -1 if no file is to be sent.
- * @param fileSize The size of the file to send, 0 if no file is to be sent.
- * @return The HTTP response to send.
+ * Aplica las redirecciones y los métodos permitidos antes de despachar una petición sin CGI.
+ * @param request Petición HTTP con el cuerpo completo.
+ * @param config Configuración del servidor virtual.
+ * @param fileFd Salida con el descriptor del archivo a enviar, o -1.
+ * @param fileSize Salida con el tamaño del archivo a enviar, o 0.
+ * @return Respuesta HTTP que se enviará al cliente.
  */
 HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *config, int &fileFd, size_t &fileSize)
 {
@@ -842,6 +852,8 @@ HTTPResponse Server::handleRequest(const HTTPRequest &request, const Config *con
 	}
 	if (request.getMethod() == GET || request.getMethod() == HEAD) // HEAD se atiende igual que GET, pero la respuesta se enviará sin body (ver prepareResponseForSending).
 		return handleGet(request, effectiveConfig, fileFd, fileSize);
+	if (request.getMethod() == POST)
+		return handlePost(request, effectiveConfig);
 	if (request.getMethod() == DELETE)
 		return handleDelete(request, effectiveConfig);
 	throw HTTPException(NOT_IMPLEMENTED, false);

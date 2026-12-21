@@ -24,6 +24,8 @@ struct EffectiveConfig
 	bool hasRedirect;
 	HTTPStatus redirectCode;
 	std::string redirectTarget;
+	std::string uploadStore;
+	std::string uploadLocationPath;
 	bool hasCgi;
 	std::string cgiExtension;
 	std::string cgiExecutable;

@@ -23,6 +23,7 @@ SRC_FILES	=	main.cpp \
 				pathUtils.cpp \
 				signals.cpp \
 				server/Server.cpp \
+				server/ServerPost.cpp \
 				server/ServerSocket.cpp \
 				server/Client.cpp \
 				config/BlockParser.cpp \
