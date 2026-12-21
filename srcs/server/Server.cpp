@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/18 11:11:18 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/21 12:51:40 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -112,6 +112,9 @@ Server::~Server()
 	for (std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin(); it != _cgiHandlers.end(); ++it)
 		delete it->second; // El destructor de CgiHandler mata al hijo si sigue vivo y cierra sus fds.
 	_cgiHandlers.clear();
+	for (std::vector<CgiHandler *>::iterator it = _cgiReapers.begin(); it != _cgiReapers.end(); ++it)
+		delete *it; // La destruccion completa la limpieza si no queda otra iteracion del loop.
+	_cgiReapers.clear();
 	for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it)
 		close(it->first); // Cerramos el socket del cliente antes de eliminar el objeto Client.
 	_clients.clear(); // Limpiamos el map de clientes. No es estrictamente necesario porque el map se destruye al salir del destructor, pero es una buena práctica para dejar claro que estamos liberando recursos.
@@ -1298,7 +1301,10 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 	CgiHandler *cgi = new CgiHandler();
 	if (!cgi->start(cgiRequest, effectiveConfig.cgiExecutable))
 	{
-		delete cgi;
+		if (cgi->getState() == CgiHandler::TERMINATING)
+			_cgiReapers.push_back(cgi); // El hijo ya existe; se recoge desde el loop sin bloquear.
+		else
+			delete cgi; // Si no llegó a hacerse fork, no hay proceso hijo que conservar.
 		throw HTTPException(INTERNAL_SERVER_ERROR, true);
 	}
 
@@ -1382,7 +1388,7 @@ void Server::removePollFd(int fd)
  *
  * @param fd El fd del pipe.
  * @param clientFd Se rellena con el fd del cliente dueño del CGI.
- * @param isStdin Se rellena a true si el fd es el stdin del CGI.
+ * @param isStdin Se rellena a true si el fd es el stdin del CGI, es decir si esta listo para que le enviemos datos (body de la peticion). Se rellena a false si el fd es el stdout del CGI, es decir si esta listo para que le leamos datos (salida del script).
  * @return El handler del CGI, o NULL si el fd no pertenece a ningun CGI.
  */
 CgiHandler *Server::getCgiByFd(int fd, int &clientFd, bool &isStdin)
@@ -1448,15 +1454,9 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 	if (revents & (POLLIN | POLLHUP)) //El POLLHUP se puede dar si el CGI ha terminado de escribir la salida y ha cerrado el pipe, pero aun no ha terminado el proceso. Por eso, como puede haber salida pendiente de leer, no podemos asumir que el CGI ha terminado y debemos seguir leyendo hasta que nos devuelva 0 bytes (EOF).
 		cgi->readFromStdout();
 
-	if (cgi->getStdoutFd() == -1) // SI el CGI ya ha terminado de enviar la salida (o no habia salida) pero aun no ha terminado el proceso, lo dejamos en espera de que termine para recogerlo y construir la respuesta.
+	if (cgi->getStdoutFd() == -1) // EOF: dejamos de vigilar el pipe; checkCgiProcesses comprobara si el hijo tambien termino.
 		removePollFd(fd);
-	
-	if (cgi->isComplete())
-	{
-		finishCgi(clientFd);
-		return;
-	}
-	
+
 	if (revents & POLLERR)
 		failCgi(clientFd, INTERNAL_SERVER_ERROR);
 
@@ -1514,7 +1514,7 @@ void Server::failCgi(int clientFd, HTTPStatus status)
 }
 
 /**
- * Mata el CGI de un cliente (si lo hay), lo recoge y quita sus fds del poll.
+ * Desvincula el CGI del cliente y lo conserva hasta recoger el proceso.
  */
 void Server::cleanupCgi(int clientFd)
 {
@@ -1528,8 +1528,9 @@ void Server::cleanupCgi(int clientFd)
 		removePollFd(stdinFd);
 	if (stdoutFd != -1)
 		removePollFd(stdoutFd);
-	delete cgi; // El destructor llama a terminate(): mata al hijo si sigue vivo y cierra los fds.
+	cgi->requestTermination(); // El cierre es asíncrono para no bloquear el loop del servidor.
 	_cgiHandlers.erase(it);
+	_cgiReapers.push_back(cgi);
 }
 
 /**
@@ -1554,7 +1555,7 @@ void Server::checkCgiTimeouts()
 			removePollFd(stdinFd);
 		if (stdoutFd != -1)
 			removePollFd(stdoutFd);
-		delete cgi;
+		_cgiReapers.push_back(cgi); // El 504 se envia ahora; la recogida del hijo sigue en segundo plano.
 		_cgiHandlers.erase(current);
 
 		std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
@@ -1569,20 +1570,36 @@ void Server::checkCgiTimeouts()
 }
 
 /**
- * Checks the status of all running CGI processes and finishes them if they have completed.
+ * Revisa CGI activos y recoge en segundo plano los procesos cancelados.
  */
 void Server::checkCgiProcesses()
 {
 	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin();
 
-	while (it != _cgiHandlers.end())
+	while (it != _cgiHandlers.end()) // CGIs todavía asociados a una petición de cliente
 	{
 		int clientFd = it->first;
 		CgiHandler *cgi = it->second;
 		++it;
 
-		if (cgi->checkProcess()) // Si el proceso CGI ha terminado, construimos la respuesta y la dejamos lista para enviarse al cliente.
-			finishCgi(clientFd);
+		if (cgi->checkProcess()) // Comprueba si el proceso hijo ha terminado y recoge su estado. Si el proceso ha terminado, devuelve true; si no, devuelve false.
+		{
+			if (cgi->getState() == CgiHandler::FAILED)
+				failCgi(clientFd, INTERNAL_SERVER_ERROR); // Un fallo de waitpid no debe pasar como CGI correcto.
+			else
+				finishCgi(clientFd);
+		}
+	}
+
+	for (size_t i = 0; i < _cgiReapers.size();) // CGIs a los que ya se respondió (o cuyo cliente se desconectó), pero cuyo proceso aún debemos recoger
+	{
+		if (_cgiReapers[i]->checkTermination()) // Si ya ha sido recogido o era un proceso no recogible (zombie), lo borramos de la lista de reapers. Esto evita que se acumulen objetos CgiHandler de procesos ya terminados.
+		{
+			delete _cgiReapers[i]; // Se libera el handler solo despues de recoger al hijo.
+			_cgiReapers.erase(_cgiReapers.begin() + i);
+		}
+		else
+			++i; // Solo avanzamos el iterador si no borramos el elemento, para no saltarnos ninguno.
 	}
 }
 

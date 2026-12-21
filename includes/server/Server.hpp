@@ -22,6 +22,7 @@ private:
 	std::vector<struct pollfd> _pollFds;
 	std::map<int, Client> _clients;
 	std::map<int, CgiHandler *> _cgiHandlers; // fd del cliente -> CGI en curso
+	std::vector<CgiHandler *> _cgiReapers; // CGI desconectados/expirados que esperan ser recogidos
 	HTTPRequestParser _parser;
 
 	Server(const Server &other); // Lo ponemos en privado para que no se pueda usar, ya que no tiene sentido tener dos servers con los mismos fds y la misma configuracion. Si se quiere duplicar un server hay que crear uno nuevo con el constructor de copia, que no copia los fds ni la configuracion, sino que crea un nuevo server con la misma configuracion.

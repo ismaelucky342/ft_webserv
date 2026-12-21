@@ -148,6 +148,19 @@ sys.stdout.flush()
 while True:
     time.sleep(1)
 '''
+        close_stdout_script = '''#!/usr/bin/env python3
+import os
+import sys
+import time
+print("Content-Type: text/plain")
+print()
+sys.stdout.flush()
+with open("close_stdout.pid", "w") as marker:
+    marker.write(str(os.getpid()))
+os.close(1)
+while True:
+    time.sleep(1)
+'''
         status_script = '''#!/usr/bin/env python3
 print("Status: 404 Not Found")
 print("Content-Type: text/plain")
@@ -198,6 +211,7 @@ echo "SHELL_CGI_OK"
         _write_file(cgi_dir / "env.py", env_script, executable=True)
         _write_file(cgi_dir / "error.py", error_script, executable=True)
         _write_file(cgi_dir / "infinite.py", infinite_script, executable=True)
+        _write_file(cgi_dir / "close_stdout.py", close_stdout_script, executable=True)
         _write_file(cgi_dir / "status.py", status_script, executable=True)
         _write_file(cgi_dir / "invalid_status.py", invalid_status_script, executable=True)
         _write_file(cgi_dir / "redirect.py", redirect_script, executable=True)

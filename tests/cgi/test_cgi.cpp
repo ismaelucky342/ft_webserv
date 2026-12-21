@@ -59,7 +59,12 @@ static bool runUntilDone(CgiHandler &cgi)
 		}
 
 		if (nfds == 0)
-			break; // no quedan fds abiertos pero isComplete() aun no es true: raro, salgo.
+		{
+			if (cgi.checkProcess())
+				return cgi.getState() == CgiHandler::DONE;
+			poll(NULL, 0, 50); // No hay pipes activos; espero un poco antes de consultar waitpid otra vez.
+			continue;
+		}
 
 		int ready = poll(fds, nfds, 1000);
 		if (ready == -1)
@@ -73,6 +78,9 @@ static bool runUntilDone(CgiHandler &cgi)
 		// devuelve los datos que queden y despues 0 para marcar el EOF real).
 		if (outIndex != -1 && (fds[outIndex].revents & (POLLIN | POLLHUP)))
 			cgi.readFromStdout();
+
+		if (cgi.checkProcess() && cgi.getState() == CgiHandler::FAILED)
+			return false;
 	}
 	return cgi.getState() == CgiHandler::DONE;
 }
