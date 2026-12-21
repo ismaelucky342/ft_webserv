@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/14 11:17:31 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/17 16:02:02 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/17 17:28:43 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -25,6 +25,7 @@ enum HTTPStatus
 
 	// 3xx redirection
 	MOVED_PERMANENTLY = 301,
+	FOUND = 302,
 
 	// 4xx client errors
 	BAD_REQUEST = 400,

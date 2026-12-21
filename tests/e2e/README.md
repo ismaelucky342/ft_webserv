@@ -57,7 +57,7 @@ el detalle de las pruebas fallidas.
 | `PRUEBA PUERTOS` | Varios puertos e interfaces (`127.0.0.1` y `127.0.0.2`) sirviendo sitios distintos, virtual host en el mismo `interface:puerto` y lanzamiento de un segundo `webserv` sobre el mismo puerto. |
 | `PRUEBA GET` | GET estáticos y casos del tester oficial (`YoupiBanane`), `Content-Type`/`Content-Length`, fichero de 100 KB, fichero vacío y 403 sin permisos. |
 | `PRUEBA HEAD` | HEAD no permitido devuelve 405; HEAD permitido devuelve las mismas cabeceras que GET sin body. |
-| `PRUEBA GET CGI` | Query string, ausencia de query, directorio de ejecución, `PATH_INFO`, cabeceras `HTTP_*`, cabeceras CGI propias, `Set-Cookie`, `Status`, redirect 302, flujo de cookies y varios intérpretes (Python/shell). |
+| `PRUEBA GET CGI` | Query string, ausencia de query, directorio de ejecución, `PATH_INFO`, cabeceras `HTTP_*`, cabeceras CGI propias, `Set-Cookie`, `Status` válido y mal formado, redirect 302, flujo de cookies y varios intérpretes (Python/shell). |
 | `PRUEBA POST` | POST sin CGI (`/post_body`) vacío, con body y método no permitido. |
 | `PRUEBA POST CGI` | POST con `Content-Length`, `chunked`, `cgi_tester` con body pequeño/grande (200 KB), cabecera especial y `youpla.bla`. |
 | `PRUEBA DELETE` | DELETE permitido (204), no permitido (405 + `Allow`) e inexistente (404). |

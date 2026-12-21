@@ -31,23 +31,16 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 
 ## 1. Errores reales
 
-### 1.1 `waitpid()` bloqueante y resultado ignorado
+### 1.1 `waitpid()` bloqueante y resultado ignorado (CORREGIDO PARCIALMENTE)
 
-- **Dónde:** `CgiHandler::readFromStdout()` (`srcs/cgi/CgiHandler.cpp:181-203`), `CgiHandler::reapChild()` (`srcs/cgi/CgiHandler.cpp:268-275`), `CgiHandler::terminate()` (`srcs/cgi/CgiHandler.cpp:239-247`).
-- **Qué pasa:** al leer EOF (`read() == 0`) se llama a `reapChild()`, que hace `waitpid(_pid, &status, 0)` bloqueante. Si el CGI **cierra stdout pero continúa ejecutándose**, el hilo principal del servidor queda bloqueado y deja de atender a todos los clientes.
-- **Además:** `reapChild()` ignora el valor de retorno de `waitpid()` y pone `_pid = -1` siempre, incluso si `waitpid` falló con `EINTR` u otro error. Se pierde el PID sin haber recogido al hijo; pueden quedar zombis o procesos huérfanos. Tampoco se consulta el estado de salida (`WIFEXITED`/`WEXITSTATUS`): solo se usa la heurística de “salida vacía”.
-- **Escenario:** script CGI que hace `close(1)` y luego `sleep(100)`. El EOF llega, el servidor entra en `waitpid(..., 0)` y se congela hasta que el script muera (posiblemente nunca).
-- **Propuesta:**
-  - Separar dos condiciones: “stdout cerrado/EOF” y “hijo recogido”.
-  - Usar `waitpid(_pid, &status, WNOHANG)` en el camino normal, reintentando si devuelve `-1` con `EINTR`.
-  - Si devuelve `0`, conservar `_pid` y volver al bucle; repetir la recogida en `runLoop` o en `checkTimeout`.
-  - Solo poner `_pid = -1` cuando el hijo se haya recogido de verdad (o `waitpid` devuelva `ECHILD`).
-  - Guardar el estado de salida y decidir si un CGI sin salida o con salida parcial debe responder 500.
-  - En `terminate()`, comprobar el retorno de `kill()` y no bloquearse indefinidamente esperando al hijo.
+- **Dónde:** `CgiHandler::readFromStdout()`, `CgiHandler::reapChild()`, `CgiHandler::terminate()`, `Server::checkCgiProcesses()` y `Server::checkCgiTimeouts()`.
+- **Corregido:** EOF de stdout y finalización del proceso se comprueban por separado. El loop usa `waitpid(..., WNOHANG)`, reintenta `EINTR`, conserva el PID mientras el hijo siga vivo, y gestiona `ECHILD` y otros errores explícitamente. En timeout o desconexión se envía `SIGKILL` y el handler se conserva para recoger al hijo en vueltas posteriores de `checkCgiProcesses()`.
+- **Escenario cubierto:** un CGI cierra stdout y sigue ejecutándose; el servidor debe seguir atendiendo otras peticiones y devolver `504` cuando venza el timeout, sin perder la referencia al hijo.
+- **Pendiente:** `terminate()` aún puede esperar bloqueantemente durante destrucción del handler o fallo de arranque; ya no se usa para la terminación normal por timeout/desconexión dentro del loop. Tampoco se interpreta el código de salida CGI; habría que acordar qué respuesta dar cuando el script produjo salida pero terminó con código distinto de cero.
 - **Afecta:** `CgiHandler`, `Server::runLoop`, `Server::checkCgiTimeouts`, `Server::~Server`.
-- **Prioridad:** imprescindible.
+- **Prioridad:** revisar los casos pendientes en una auditoría posterior.
 
-### 1.2 `fcntl()` sin `F_GETFL` y sin comprobación de errores
+### 1.2 `fcntl()` sin `F_GETFL` y sin comprobación de errores (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `CgiHandler::setupParent()` (`srcs/cgi/CgiHandler.cpp:117-135`), llamado desde `CgiHandler::start()` (`srcs/cgi/CgiHandler.cpp:26-59`).
 - **Qué pasa:** se ejecuta `fcntl(fd, F_SETFL, O_NONBLOCK)` sin leer los flags actuales ni comprobar el resultado. Si `fcntl` falla, `start()` devuelve `true` con un pipe en modo bloqueante; después el servidor puede bloquearse en `write()`/`read()`.
@@ -60,7 +53,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `CgiHandler::start`, `CgiHandler::setupParent`, `Server::tryStartCgi`.
 - **Prioridad:** imprescindible.
 
-### 1.3 `dup2()` sin comprobar en el proceso hijo
+### 1.3 `dup2()` sin comprobar en el proceso hijo (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`).
 - **Qué pasa:** se ignoran los dos retornos de `dup2()`. Si uno falla, el hijo continúa con `chdir()`, construye el entorno y llama a `execve()`, pudiendo ejecutar el CGI con stdin/stdout incorrectos (o heredando los del servidor).
@@ -68,7 +61,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `CgiHandler::runChild`.
 - **Prioridad:** imprescindible.
 
-### 1.4 El hijo hereda descriptores del servidor; sin `FD_CLOEXEC`
+### 1.4 El hijo hereda descriptores del servidor; sin `FD_CLOEXEC` (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`); creación de sockets/ficheros en `Server.cpp`/`ServerSocket.cpp`/`Client.cpp`.
 - **Qué pasa:** solo se cierran los cuatro extremos de los pipes. El proceso CGI hereda sockets de escucha, sockets de clientes, ficheros abiertos y otros pipes CGI. Puede mantener conexiones abiertas, agotar descriptores, dificultar la detección de desconexiones y exponer recursos del servidor al proceso externo.
@@ -79,7 +72,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `ServerSocket`, `Server` (sockets de aceptación/clientes y `fileFd` de `Client`), `CgiHandler`.
 - **Prioridad:** imprescindible / seguridad y estabilidad.
 
-### 1.5 `SIGPIPE` ignorada se hereda a través de `execve()`
+### 1.5 `SIGPIPE` ignorada se hereda a través de `execve()` (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `srcs/signals.cpp:26` (`signal(SIGPIPE, SIG_IGN)`), `CgiHandler::runChild()` (`srcs/cgi/CgiHandler.cpp:66-112`).
 - **Qué pasa:** el servidor ignora `SIGPIPE` para no morir al escribir a un pipe cerrado. El hijo hereda `SIG_IGN` y, como las disposiciones ignoradas se conservan tras `execve()`, el CGI se ejecuta con un comportamiento distinto del normal (recibe `EPIPE` en lugar de terminar por señal).
@@ -87,7 +80,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `CgiHandler::runChild`.
 - **Prioridad:** recomendable / alta (comportamiento estándar de CGI).
 
-### 1.6 Errores en stdin CGI: `POLLHUP`/`POLLERR` y `write() <= 0`
+### 1.6 Errores en stdin CGI: `POLLHUP`/`POLLERR` y `write() <= 0` (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `Server::handleCgiEvent()` (`srcs/server/Server.cpp:1402-1421`), `CgiHandler::writeToStdin()` (`srcs/cgi/CgiHandler.cpp:153-172`).
 - **Qué pasa:**
@@ -119,7 +112,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `CgiHandler::splitOutput`, `Server::buildCgiResponse`, `HTTPResponse`, pruebas y bonus de cookies.
 - **Prioridad:** alta (especialmente `Set-Cookie` y malformadas; el resto puede graduarse).
 
-### 1.8 `Status:` del CGI validado de forma débil
+### 1.8 `Status:` del CGI validado de forma débil (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1559-1575`), `HTTPStatus.hpp` / `srcs/http/HTTPStatus.cpp`.
 - **Qué pasa:** se usa `std::istringstream >> code` y se acepta cualquier entero entre 100 y 599:

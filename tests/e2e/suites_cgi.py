@@ -1,5 +1,7 @@
 """Suites de CGI: GET CGI, POST CGI, errores/timeout y subida."""
 
+import os
+import threading
 import time
 
 import colors
@@ -74,6 +76,14 @@ def suite_get_cgi(runner, env):
         require_contains(response, "STATUS_BODY")
         return "la cabecera CGI Status: 404 se traduce a 404 HTTP"
 
+    def test_invalid_status_header():
+        response = call(
+            env, "a", "GET", "/cgi-bin/invalid_status.py",
+            follow_redirects=False,
+        )
+        require_status(response, 500)
+        return "una cabecera CGI Status mal formada devuelve 500"
+
     def test_redirect_status():
         response = call(env, "a", "GET", "/cgi-bin/redirect.py", follow_redirects=False)
         require_status(response, 302)
@@ -115,6 +125,8 @@ def suite_get_cgi(runner, env):
     runner.check("GET CGI inexistente devuelve 404", test_missing_script)
     runner.check("CGI devuelve cabeceras propias y Set-Cookie", test_custom_headers)
     runner.check("CGI con cabecera Status: 404", test_status_header)
+    runner.check("CGI con cabecera Status mal formada devuelve 500",
+                 test_invalid_status_header)
     runner.check("CGI con Status 302 + Location", test_redirect_status)
     runner.check("flujo de cookies Set-Cookie / Cookie", test_cookie_flow)
     runner.check("múltiples tipos de CGI (Python y shell)", test_multiple_cgi_types)
@@ -213,6 +225,47 @@ def suite_cgi_errors(runner, env):
         require_status(response, 504)
         return f"script CGI en bucle infinito devuelve 504 tras {elapsed:.1f}s"
 
+    def test_closed_stdout_does_not_block_loop():
+        pid_file = env.root_a / "cgi-bin" / "close_stdout.pid"
+        result = {}
+
+        def request_long_cgi():
+            try:
+                result["response"] = call(
+                    env, "a", "GET", "/cgi-bin/close_stdout.py", timeout=18.0
+                )
+            except Exception as error:
+                result["error"] = error
+
+        worker = threading.Thread(target=request_long_cgi, daemon=True)
+        worker.start()
+
+        deadline = time.time() + 3.0
+        while not pid_file.exists() and worker.is_alive() and time.time() < deadline:
+            time.sleep(0.01)
+        require(pid_file.exists(), "el CGI no llegó a cerrar stdout")
+        child_pid = int(pid_file.read_text())
+
+        other_response = call(env, "a", "GET", "/cgi-bin/hello.py", timeout=3.0)
+        require_status(other_response, 200)
+
+        worker.join(timeout=20.0)
+        require(not worker.is_alive(), "el CGI que cerró stdout no recibió respuesta")
+        require("error" not in result, f"falló la petición CGI: {result.get('error')}")
+        require_status(result["response"], 504)
+
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise Fail(f"el proceso CGI {child_pid} sigue sin recogerse tras el timeout")
+
+        return "stdout cerrado: el loop atiende otra petición y recoge el CGI tras 504"
+
     def test_alive_after_errors():
         response = call(env, "a", "GET", "/cgi-bin/hello.py?after=1")
         require_status(response, 200)
@@ -221,6 +274,7 @@ def suite_cgi_errors(runner, env):
 
     runner.check("CGI con error devuelve 500", test_error_script)
     runner.check("CGI en bucle infinito devuelve 504", test_infinite_script)
+    runner.check("cerrar stdout no bloquea y el CGI se recoge", test_closed_stdout_does_not_block_loop)
     runner.check("webserv sigue vivo tras los errores CGI", test_alive_after_errors)
 
 

@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/15 13:39:37 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/21 12:51:40 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -112,6 +112,9 @@ Server::~Server()
 	for (std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin(); it != _cgiHandlers.end(); ++it)
 		delete it->second; // El destructor de CgiHandler mata al hijo si sigue vivo y cierra sus fds.
 	_cgiHandlers.clear();
+	for (std::vector<CgiHandler *>::iterator it = _cgiReapers.begin(); it != _cgiReapers.end(); ++it)
+		delete *it; // La destruccion completa la limpieza si no queda otra iteracion del loop.
+	_cgiReapers.clear();
 	for (std::map<int, Client>::iterator it = _clients.begin(); it != _clients.end(); ++it)
 		close(it->first); // Cerramos el socket del cliente antes de eliminar el objeto Client.
 	_clients.clear(); // Limpiamos el map de clientes. No es estrictamente necesario porque el map se destruye al salir del destructor, pero es una buena práctica para dejar claro que estamos liberando recursos.
@@ -241,6 +244,7 @@ void Server::runLoop()
 		}
 		checkClientTimeouts(); // desconecta clientes inactivos (usa removeClient).
 		checkCgiTimeouts(); // mata los CGI que superen el timeout y responde 504 al cliente.
+		checkCgiProcesses(); // Comprueba si algún proceso CGI ha terminado y construye la respuesta para el cliente.
 		cleanupDisconnectedClients(); // Limpiamos los clientes desconectados del vector de pollfd (marcados con -1) para no seguir escuchando en ellos. No se eliminan en el momento del problema para no tener problemas de indices en el recorrido del vector de pollfd. Se hace al final de la vuelta del bucle para que no afecte a la iteración actual.
 	}
 }
@@ -1309,7 +1313,10 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 	CgiHandler *cgi = new CgiHandler();
 	if (!cgi->start(cgiRequest, effectiveConfig.cgiExecutable))
 	{
-		delete cgi;
+		if (cgi->getState() == CgiHandler::TERMINATING)
+			_cgiReapers.push_back(cgi); // El hijo ya existe; se recoge desde el loop sin bloquear.
+		else
+			delete cgi; // Si no llegó a hacerse fork, no hay proceso hijo que conservar.
 		throw HTTPException(INTERNAL_SERVER_ERROR, true);
 	}
 
@@ -1393,7 +1400,7 @@ void Server::removePollFd(int fd)
  *
  * @param fd El fd del pipe.
  * @param clientFd Se rellena con el fd del cliente dueño del CGI.
- * @param isStdin Se rellena a true si el fd es el stdin del CGI.
+ * @param isStdin Se rellena a true si el fd es el stdin del CGI, es decir si esta listo para que le enviemos datos (body de la peticion). Se rellena a false si el fd es el stdout del CGI, es decir si esta listo para que le leamos datos (salida del script).
  * @return El handler del CGI, o NULL si el fd no pertenece a ningun CGI.
  */
 CgiHandler *Server::getCgiByFd(int fd, int &clientFd, bool &isStdin)
@@ -1434,25 +1441,37 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 
 	if (isStdin)
 	{
-		if (revents & (POLLOUT | POLLHUP | POLLERR))
-			cgi->writeToStdin();
+		// El CGI puede cerrar su stdin antes de que terminemos de enviar el body.
+		// En este extremo de escritura suele notificarse con POLLERR; contemplamos
+		// POLLHUP como caso defensivo. Cerramos y retiramos el fd, pero no el proceso.
+		if (revents & (POLLHUP | POLLERR)) 
+		{
+			cgi->closeStdin();
+			removePollFd(fd);
+			return;
+		}
+		if (revents & POLLOUT)
+		{
+			if (cgi->writeToStdin() == CgiHandler::STDIN_WRITE_FAILED)
+			{
+				failCgi(clientFd, INTERNAL_SERVER_ERROR);
+				return;
+			}
+		}
 		if (cgi->getStdinFd() == -1) // El body ya se ha enviado entero (o no habia body).
 			removePollFd(fd);
 		return;
 	}
 
-	if (revents & (POLLIN | POLLHUP))
+	if (revents & (POLLIN | POLLHUP)) //El POLLHUP se puede dar si el CGI ha terminado de escribir la salida y ha cerrado el pipe, pero aun no ha terminado el proceso. Por eso, como puede haber salida pendiente de leer, no podemos asumir que el CGI ha terminado y debemos seguir leyendo hasta que nos devuelva 0 bytes (EOF).
 		cgi->readFromStdout();
-	if (cgi->isComplete())
-	{
+
+	if (cgi->getStdoutFd() == -1) // EOF: dejamos de vigilar el pipe; checkCgiProcesses comprobara si el hijo tambien termino.
 		removePollFd(fd);
-		finishCgi(clientFd);
-	}
-	else if (revents & POLLERR)
-	{
-		removePollFd(fd);
+
+	if (revents & POLLERR)
 		failCgi(clientFd, INTERNAL_SERVER_ERROR);
-	}
+
 }
 
 /**
@@ -1507,7 +1526,7 @@ void Server::failCgi(int clientFd, HTTPStatus status)
 }
 
 /**
- * Mata el CGI de un cliente (si lo hay), lo recoge y quita sus fds del poll.
+ * Desvincula el CGI del cliente y lo conserva hasta recoger el proceso.
  */
 void Server::cleanupCgi(int clientFd)
 {
@@ -1521,8 +1540,9 @@ void Server::cleanupCgi(int clientFd)
 		removePollFd(stdinFd);
 	if (stdoutFd != -1)
 		removePollFd(stdoutFd);
-	delete cgi; // El destructor llama a terminate(): mata al hijo si sigue vivo y cierra los fds.
+	cgi->requestTermination(); // El cierre es asíncrono para no bloquear el loop del servidor.
 	_cgiHandlers.erase(it);
+	_cgiReapers.push_back(cgi);
 }
 
 /**
@@ -1547,7 +1567,7 @@ void Server::checkCgiTimeouts()
 			removePollFd(stdinFd);
 		if (stdoutFd != -1)
 			removePollFd(stdoutFd);
-		delete cgi;
+		_cgiReapers.push_back(cgi); // El 504 se envia ahora; la recogida del hijo sigue en segundo plano.
 		_cgiHandlers.erase(current);
 
 		std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
@@ -1558,6 +1578,40 @@ void Server::checkCgiTimeouts()
 			prepareResponseForSending(clientIt->second, response, fileFd, 0);
 			setPollEvent(clientFd, POLLOUT);
 		}
+	}
+}
+
+/**
+ * Revisa CGI activos y recoge en segundo plano los procesos cancelados.
+ */
+void Server::checkCgiProcesses()
+{
+	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin();
+
+	while (it != _cgiHandlers.end()) // CGIs todavía asociados a una petición de cliente
+	{
+		int clientFd = it->first;
+		CgiHandler *cgi = it->second;
+		++it;
+
+		if (cgi->checkProcess()) // Comprueba si el proceso hijo ha terminado y recoge su estado. Si el proceso ha terminado, devuelve true; si no, devuelve false.
+		{
+			if (cgi->getState() == CgiHandler::FAILED)
+				failCgi(clientFd, INTERNAL_SERVER_ERROR); // Un fallo de waitpid no debe pasar como CGI correcto.
+			else
+				finishCgi(clientFd);
+		}
+	}
+
+	for (size_t i = 0; i < _cgiReapers.size();) // CGIs a los que ya se respondió (o cuyo cliente se desconectó), pero cuyo proceso aún debemos recoger
+	{
+		if (_cgiReapers[i]->checkTermination()) // Si ya ha sido recogido o era un proceso no recogible (zombie), lo borramos de la lista de reapers. Esto evita que se acumulen objetos CgiHandler de procesos ya terminados.
+		{
+			delete _cgiReapers[i]; // Se libera el handler solo despues de recoger al hijo.
+			_cgiReapers.erase(_cgiReapers.begin() + i);
+		}
+		else
+			++i; // Solo avanzamos el iterador si no borramos el elemento, para no saltarnos ninguno.
 	}
 }
 
@@ -1574,6 +1628,7 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 
 	HTTPResponse response;
 	HTTPStatus status = OK;
+	bool invalidStatus = false;
 	bool hasContentType = false;
 
 	for (std::map<std::string, std::string>::const_iterator it = cgiHeaders.begin(); it != cgiHeaders.end(); ++it)
@@ -1582,10 +1637,23 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 		if (key == "status")
 		{
 			std::istringstream statusStream(it->second);
-			int code = 0;
-			statusStream >> code;
-			if (code >= 100 && code <= 599)
-				status = static_cast<HTTPStatus>(code);
+			std::string codeText;
+
+			if (statusStream >> codeText &&
+				codeText.size() == 3 &&
+				codeText.find_first_not_of("0123456789") == std::string::npos)
+			{
+				int code = (codeText[0] - '0') * 100
+						+ (codeText[1] - '0') * 10
+						+ (codeText[2] - '0');
+
+				if (code >= 100 && code <= 599)
+					status = static_cast<HTTPStatus>(code);
+				else
+					invalidStatus = true;
+			}
+			else
+				invalidStatus = true;
 			continue;
 		}
 		if (key == "content-type")
@@ -1594,6 +1662,9 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 			continue;
 		response.setHeader(it->first, it->second);
 	}
+
+	if (invalidStatus)
+		return createDefaultErrorPage(INTERNAL_SERVER_ERROR);
 
 	response.setStatusCode(status);
 	response.setStatusMessage(getStatusMessage(status));

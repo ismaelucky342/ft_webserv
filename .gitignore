@@ -71,3 +71,5 @@ www/sitio1/large.bin
 # Python (tester e2e)
 __pycache__/
 *.pyc
+
+.github

@@ -38,7 +38,15 @@ public:
 		RUNNING,
 		DONE,
 		FAILED,
-		TIMED_OUT
+		TIMED_OUT,
+		TERMINATING
+	};
+
+	enum StdinWriteResult
+	{
+		STDIN_WRITE_HANDLED,
+		STDIN_WRITE_RETRY,
+		STDIN_WRITE_FAILED
 	};
 
 	// Guardo aqui lo minimo que necesito para lanzar un CGI, desacoplado
@@ -62,7 +70,8 @@ public:
 	~CgiHandler();
 
 	// Lanzo el proceso CGI. interpreterPath puede venir vacio si el script
-	// es autoejecutable (shebang). Devuelvo false si el pipe o el fork fallan.
+	// es autoejecutable (shebang). Si falla el setup tras fork, devuelve false
+	// con estado TERMINATING para que el caller conserve el handler y lo recoja.
 	bool start(const Request &request, const std::string &interpreterPath);
 
 	// fd de escritura hacia el stdin del CGI (lo uso para mandar el body en POST).
@@ -76,19 +85,19 @@ public:
 	// Escribo un trozo del body pendiente al pipe de stdin.
 	// OJO: solo debo llamar a esto cuando poll() marque POLLOUT en getStdinFd().
 	// Cierro el fd automaticamente en cuanto ya no queda body por mandar.
-	void writeToStdin();
+	StdinWriteResult writeToStdin();
 
 	// Leo del pipe de stdout y acumulo en el buffer interno.
 	// OJO: solo debo llamar a esto cuando poll() marque POLLIN en getStdoutFd().
-	// Marco el estado como DONE en cuanto detecto EOF (read devuelve 0).
+	// Al detectar EOF cierro stdout; checkProcess confirma aparte que el hijo salio.
 	void readFromStdout();
 
 	// Devuelvo true cuando el CGI ha terminado de escribir (EOF) y ya
 	// he recogido el proceso con waitpid.
 	bool isComplete() const;
 
-	// Devuelvo true si se ha superado el timeout configurado. En ese caso
-	// mato el proceso, lo recojo y marco el estado como TIMED_OUT.
+	// Devuelvo true si se ha superado el timeout y solicito terminar el CGI
+	// sin esperar bloqueantemente a que el proceso salga.
 	bool checkTimeout();
 
 	State getState() const;
@@ -97,15 +106,27 @@ public:
 	// con splitOutput() una vez isComplete() sea true.
 	const std::string &getRawOutput() const;
 
-	// Mato el proceso si sigue vivo, lo recojo y cierro los fds que queden
-	// abiertos. Es idempotente y lo llamo tambien desde el destructor.
+	// Solicito terminar el hijo y cierro sus pipes; el server lo recoge despues
+	// llamando a checkTermination() desde el loop principal.
+	void requestTermination();
+	bool checkTermination();
+
+	// Limpieza final bloqueante para el destructor; no usar en el loop del server.
 	void terminate();
+
+	// Cierro el pipe de stdin (si sigue abierto) para que el CGI vea EOF.
+	// Lo ponemos publico para poder cerrarlo desde el server en caso de que
+	// el CGI cierre el stdin sin terminar el proceso.
+	void closeStdin();
 
 	// Separo la salida cruda del CGI en headers + body, siguiendo el
 	// formato CGI estandar (cabeceras, linea en blanco, body). Si el
 	// script no imprime cabeceras, trato todo el output como body.
 	static bool splitOutput(const std::string &raw, std::map<std::string, std::string> &headers,
 							 std::string &body);
+
+	// Comprueba sin bloquear si el CGI terminó; separa fallo de proceso vivo.
+	bool checkProcess();
 
 private:
 	State _state;
@@ -118,7 +139,18 @@ private:
 	std::string _rawOutput;
 
 	time_t _startTime;
+	int _lastWaitError; // errno de la ultima llamada a waitpid() que devolvio error (0 si no hubo error)
+	bool _terminationSignalSent;
+	int _lastKillError;
 	static const int TIMEOUT_SECONDS = 10;
+
+	enum ChildReapResult // describe el resultado de una llamada concreta a waitpid()
+	{
+		CHILD_RUNNING,		// el hijo sigue vivo
+		CHILD_REAPED,		// el hijo terminó y fue recogido con waitpid()
+		CHILD_NOT_WAITABLE, // no queda un hijo esperable con ese PID (ECHILD)
+		CHILD_WAIT_ERROR	// waitpid() devolvió error (errno != ECHILD)
+	};
 
 	// --- Helpers de start(), separados para que cada uno se entienda solo ---
 
@@ -131,11 +163,11 @@ private:
 	// Codigo que se ejecuta unicamente en el proceso padre justo despues
 	// del fork: cierra los extremos de los pipes que no le corresponden,
 	// pone los suyos en no bloqueante y deja el objeto listo para el poll().
-	void setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request);
+	bool setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request);
 
-	void closeStdin();
 	void closeStdout();
-	void reapChild();
+	ChildReapResult reapChild(bool blocking = false);
+	bool sendTerminationSignal();
 
 	std::vector<std::string> buildEnv(const Request &request) const;
 	char **envToArgv(const std::vector<std::string> &env) const;

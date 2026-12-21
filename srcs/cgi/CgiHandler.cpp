@@ -4,12 +4,16 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/wait.h>
+#include <cerrno>
+#include <cstring>
+#include <iostream>
 #include <sstream>
 #include <cctype>
 #include <cstdlib>
 
 CgiHandler::CgiHandler()
-	: _state(NOT_STARTED), _pid(-1), _stdinFd(-1), _stdoutFd(-1), _bodyBytesSent(0), _startTime(0)
+	: _state(NOT_STARTED), _pid(-1), _stdinFd(-1), _stdoutFd(-1), _bodyBytesSent(0),
+	  _startTime(0), _lastWaitError(0), _terminationSignalSent(false), _lastKillError(0)
 {
 }
 
@@ -53,7 +57,11 @@ bool CgiHandler::start(const Request &request, const std::string &interpreterPat
 		// runChild() nunca vuelve: o hace execve, o termina con _exit(1).
 	}
 
-	setupParent(pid, inPipe, outPipe, request);
+	if (!setupParent(pid, inPipe, outPipe, request))
+	{
+		requestTermination();
+		return false;
+	}
 	return true;
 }
 
@@ -66,8 +74,12 @@ bool CgiHandler::start(const Request &request, const std::string &interpreterPat
 void CgiHandler::runChild(const Request &request, const std::string &interpreterPath,
 						  int inPipe[2], int outPipe[2]) const
 {
-	dup2(inPipe[0], STDIN_FILENO);
-	dup2(outPipe[1], STDOUT_FILENO);
+	signal(SIGPIPE, SIG_DFL);
+
+	if (dup2(inPipe[0], STDIN_FILENO) == -1)
+		_exit(1);
+	if (dup2(outPipe[1], STDOUT_FILENO) == -1)
+		_exit(1);
 	close(inPipe[0]);
 	close(inPipe[1]);
 	close(outPipe[0]);
@@ -114,17 +126,22 @@ void CgiHandler::runChild(const Request &request, const std::string &interpreter
  * no bloqueante (asi lo exige el subject para cualquier fd que pase por
  * poll()) y dejo el objeto listo para que el server lo integre en su loop.
  */
-void CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request)
+bool CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request)
 {
 	close(inPipe[0]);
 	close(outPipe[1]);
 
-	fcntl(inPipe[1], F_SETFL, O_NONBLOCK);
-	fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
-
-	_pid = childPid;
 	_stdinFd = inPipe[1];
 	_stdoutFd = outPipe[0];
+	_pid = childPid;
+	_terminationSignalSent = false;
+	_lastKillError = 0;
+
+	if (fcntl(_stdinFd, F_SETFL, O_NONBLOCK) == -1)
+		return false;
+	if (fcntl(_stdoutFd, F_SETFL, O_NONBLOCK) == -1)
+		return false;
+
 	_pendingBody = request.body;
 	_bodyBytesSent = 0;
 	_state = RUNNING;
@@ -134,6 +151,8 @@ void CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], cons
 	// el CGI vea EOF inmediatamente en su primera lectura.
 	if (_pendingBody.empty())
 		closeStdin();
+
+	return true;
 }
 
 int CgiHandler::getStdinFd() const
@@ -150,28 +169,29 @@ int CgiHandler::getStdoutFd() const
  * Escribo un trozo del body pendiente. Solo debo llamar a esto tras
  * recibir POLLOUT del poll() principal sobre getStdinFd().
  */
-void CgiHandler::writeToStdin()
+CgiHandler::StdinWriteResult CgiHandler::writeToStdin()
 {
 	if (_stdinFd == -1)
-		return;
+		return STDIN_WRITE_HANDLED;
 
 	size_t remaining = _pendingBody.size() - _bodyBytesSent;
 	if (remaining == 0)
 	{
 		closeStdin();
-		return;
+		return STDIN_WRITE_HANDLED;
 	}
 
 	ssize_t n = write(_stdinFd, _pendingBody.c_str() + _bodyBytesSent, remaining);
-	if (n > 0)
-		_bodyBytesSent += static_cast<size_t>(n);
-
+	if (n < 0)
+		return STDIN_WRITE_RETRY; // significa “no decido usando errno; vuelvo al bucle y dejo que el siguiente poll() indique si se puede reintentar o si aparece POLLERR”.
+	if (n == 0)
+		return STDIN_WRITE_FAILED; // write() con cero bytes y body pendiente no hizo ningún progreso, así que se trata como fallo.
+	
+	_bodyBytesSent += static_cast<size_t>(n);
 	if (_bodyBytesSent == _pendingBody.size())
 		closeStdin();
 
-	// Si n <= 0 (EAGAIN u otro caso), no hago nada: el subject prohibe
-	// mirar errno tras un write, asi que simplemente espero al siguiente
-	// POLLOUT para reintentar.
+	return STDIN_WRITE_HANDLED;
 }
 
 /**
@@ -194,10 +214,8 @@ void CgiHandler::readFromStdout()
 	{
 		// EOF real: el script ha terminado de escribir. Segun el subject,
 		// si el CGI no manda Content-Length, este EOF es lo que marca el
-		// final de la respuesta.
+		// final de la respuesta; el proceso se comprueba por separado sin bloquear.
 		closeStdout();
-		reapChild();
-		_state = DONE;
 	}
 	// n < 0: nada listo todavia, reintento en el siguiente POLLIN.
 }
@@ -213,7 +231,7 @@ bool CgiHandler::checkTimeout()
 		return false;
 	if (time(NULL) - _startTime >= TIMEOUT_SECONDS)
 	{
-		terminate();
+		requestTermination();
 		_state = TIMED_OUT;
 		return true;
 	}
@@ -231,20 +249,73 @@ const std::string &CgiHandler::getRawOutput() const
 }
 
 /**
- * Mato el proceso si sigue vivo, lo recojo con waitpid para no dejar
- * zombies, y cierro cualquier fd que siga abierto. Es idempotente: puedo
- * llamarlo varias veces sin problema (por eso tambien lo llamo desde el
- * destructor, por si el caller se olvida).
+ * Solicita terminar el CGI; el server conservara el handler hasta recogerlo.
+ */
+void CgiHandler::requestTermination()
+{
+	if (_state == TERMINATING || _state == TIMED_OUT)
+		return;
+
+	_state = TERMINATING;
+	sendTerminationSignal();
+	closeStdin();
+	closeStdout();
+}
+
+bool CgiHandler::checkTermination()
+{
+	if (_state != TERMINATING && _state != TIMED_OUT)
+		return false;
+
+	sendTerminationSignal(); // Reintenta SIGKILL si el intento anterior falló.
+	ChildReapResult result = reapChild();
+	return result == CHILD_REAPED || result == CHILD_NOT_WAITABLE;
+}
+
+/**
+ * La espera bloqueante queda solo para la destruccion final, nunca para el
+ * timeout ni para fallos de arranque procesados dentro del loop del servidor.
  */
 void CgiHandler::terminate()
 {
 	if (_pid > 0)
 	{
-		kill(_pid, SIGKILL);
-		reapChild();
+		if (!sendTerminationSignal())
+		{
+			closeStdin();
+			closeStdout();
+			return;
+		}
+		pid_t childPid = _pid;
+		ChildReapResult result = reapChild(true);
+		if (result != CHILD_REAPED)
+			std::cerr << "waitpid did not reap CGI pid " << childPid
+					  << " during final cleanup" << std::endl;
 	}
 	closeStdin();
 	closeStdout();
+}
+
+bool CgiHandler::sendTerminationSignal()
+{
+	if (_pid <= 0 || _terminationSignalSent)
+		return true;
+
+	if (kill(_pid, SIGKILL) == 0 || errno == ESRCH)
+	{
+		_terminationSignalSent = true;
+		_lastKillError = 0;
+		return true;
+	}
+
+	int killError = errno;
+	if (_lastKillError != killError)
+	{
+		std::cerr << "kill(SIGKILL) failed for CGI pid " << _pid
+				  << ": " << std::strerror(killError) << std::endl;
+		_lastKillError = killError;
+	}
+	return false;
 }
 
 void CgiHandler::closeStdin()
@@ -265,14 +336,49 @@ void CgiHandler::closeStdout()
 	}
 }
 
-void CgiHandler::reapChild()
+/**
+ * Distingue hijo vivo, recogido, no esperable y error; el modo bloqueante se
+ * reserva para terminate(), fuera del camino normal del loop.
+ */
+CgiHandler::ChildReapResult CgiHandler::reapChild(bool blocking)
 {
-	if (_pid > 0)
+	if (_pid <= 0)
+		return CHILD_REAPED;
+	
+	int status;
+	pid_t result;
+
+	do
 	{
-		int status;
-		waitpid(_pid, &status, 0);
+		result = waitpid(_pid, &status, blocking ? 0 : WNOHANG); //WNOHANG hace que waitpid devuelva inmediatamente si el hijo sigue vivo, en lugar de bloquear hasta que termine (devuelve 0 si el hijo no ha terminado todavia).
+	} while (result == -1 && errno == EINTR); // Reintento si waitpid fue interrumpido por una señal.
+	if (result == _pid)
+	{
 		_pid = -1;
+		_lastWaitError = 0;
+		return CHILD_REAPED;
 	}
+	if (result == 0)
+	{
+		_lastWaitError = 0;
+		return CHILD_RUNNING;
+	}
+	if (errno == ECHILD)
+	{
+		// No queda un hijo esperable con este PID; evitamos conservarlo como valido.
+		_pid = -1;
+		_lastWaitError = 0;
+		return CHILD_NOT_WAITABLE;
+	}
+
+	int waitError = errno;
+	if (_lastWaitError != waitError)
+	{
+		std::cerr << "waitpid failed for CGI pid " << _pid
+				  << ": " << std::strerror(waitError) << std::endl;
+		_lastWaitError = waitError;
+	}
+	return CHILD_WAIT_ERROR;
 }
 
 /**
@@ -429,4 +535,29 @@ bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::
 	}
 
 	return true;
+}
+
+/**
+ * Cheks if the CGI process has finished without blocking; distinguishes between failure and still running.
+ * 
+ * @return true if the CGI process has completed, false otherwise.
+ */
+bool CgiHandler::checkProcess()
+{
+	if (_state != RUNNING) // Si el CGI ya terminó o falló o esta en timeout, no hace falta checkear nada.
+		return false;
+
+	ChildReapResult result = reapChild();
+	if (result == CHILD_WAIT_ERROR || result == CHILD_NOT_WAITABLE)
+	{
+		_state = FAILED;
+		return true;
+	}
+	if (result == CHILD_RUNNING)
+		return false;
+
+	if (_stdoutFd == -1) // Si el stdout ya está cerrado, significa que el CGI terminó de escribir y hemos recogido al hijo. Marcamos el estado como DONE. En caso de que hayamos recogido al hijo pero aun no hayamos leido todo el stdout, no marcamos DONE hasta que se cierre el stdout.
+		_state = DONE;
+
+	return _state == DONE; // Devuelvo true si el CGI ha terminado y hemos recogido al hijo, false si sigue vivo o si aún queda stdout por leer.
 }
