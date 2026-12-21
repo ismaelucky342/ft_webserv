@@ -112,7 +112,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `CgiHandler::splitOutput`, `Server::buildCgiResponse`, `HTTPResponse`, pruebas y bonus de cookies.
 - **Prioridad:** alta (especialmente `Set-Cookie` y malformadas; el resto puede graduarse).
 
-### 1.8 `Status:` del CGI validado de forma débil
+### 1.8 `Status:` del CGI validado de forma débil (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1559-1575`), `HTTPStatus.hpp` / `srcs/http/HTTPStatus.cpp`.
 - **Qué pasa:** se usa `std::istringstream >> code` y se acepta cualquier entero entre 100 y 599:
