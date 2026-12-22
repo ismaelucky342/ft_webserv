@@ -162,6 +162,8 @@ private:
 	bool hasFullContentLength();
 	static bool findHeaderEnd(const std::string &raw, size_t from, size_t &headerEnd,
 							  size_t &separatorLen);
+	static void parseHeaders(const std::string &headerBlock,
+							 std::map<std::string, std::string> &headers);
 
 	std::vector<std::string> buildEnv(const Request &request) const;
 	char **envToArgv(const std::vector<std::string> &env) const;

@@ -102,7 +102,7 @@ TEST_CGI_BIN	=	test_cgi
 test-cgi:
 	@echo -e "$(YELLOW)Compiling [$(TEST_CGI_BIN)]...$(RESET)"
 	@$(CC) $(CPPFLAGS) -I $(INC_DIR) -I $(INC_DIR)cgi \
-		$(SRC_DIR)cgi/CgiHandler.cpp tests/cgi/test_cgi.cpp \
+		$(SRC_DIR)cgi/CgiHandler.cpp $(SRC_DIR)stringUtils.cpp tests/cgi/test_cgi.cpp \
 		-o $(TEST_CGI_BIN)
 	@echo -e "$(GREEN)Finished [$(TEST_CGI_BIN)]$(RESET)"
 	@./$(TEST_CGI_BIN)

@@ -1,4 +1,5 @@
 #include "cgi/CgiHandler.hpp"
+#include "stringUtils.hpp"
 
 #include <unistd.h>
 #include <signal.h>
@@ -220,31 +221,6 @@ void CgiHandler::readFromStdout()
 }
 
 /**
- * Convierte el valor de Content-Length. Solo acepta digitos (con espacios
- * alrededor) y rechaza los valores que no caben en size_t.
- */
-static bool parseContentLength(const std::string &value, size_t &length)
-{
-	size_t first = value.find_first_not_of(" \t");
-	if (first == std::string::npos)
-		return false;
-	size_t last = value.find_last_not_of(" \t");
-	const size_t maxSize = static_cast<size_t>(-1);
-
-	length = 0;
-	for (size_t i = first; i <= last; ++i)
-	{
-		if (value[i] < '0' || value[i] > '9')
-			return false;
-		size_t digit = static_cast<size_t>(value[i] - '0');
-		if (length > (maxSize - digit) / 10)
-			return false;
-		length = length * 10 + digit;
-	}
-	return true;
-}
-
-/**
  * Compruebo si ya tengo las cabeceras y todos los bytes de body que anuncio
  * el CGI. Las cabeceras pueden llegar partidas en varias lecturas, y las
  * analizo una sola vez. Sin un Content-Length valido devuelvo siempre false:
@@ -267,17 +243,14 @@ bool CgiHandler::hasFullContentLength()
 
 		size_t bodyStart = headerEnd + separatorLen;
 		std::map<std::string, std::string> headers;
-		std::string emptyBody;
-		splitOutput(_rawOutput.substr(0, bodyStart), headers, emptyBody);
+		parseHeaders(_rawOutput.substr(0, headerEnd), headers);
 		for (std::map<std::string, std::string>::const_iterator it = headers.begin();
 			 it != headers.end(); ++it)
 		{
-			std::string key = it->first;
-			for (size_t i = 0; i < key.size(); ++i)
-				key[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(key[i])));
-			size_t length;
-			if (key == "content-length" && parseContentLength(it->second, length)
-				&& length <= static_cast<size_t>(-1) - bodyStart)
+			size_t length = 0;
+			if (stringUtils::toLowerString(it->first) == "content-length"
+				&& stringUtils::parseSizeT(stringUtils::trim(it->second), length)
+				&& length <= static_cast<size_t>(-1) - bodyStart) // La suma de abajo no debe desbordar.
 			{
 				_hasContentLength = true;
 				_expectedOutputSize = bodyStart + length;
@@ -555,9 +528,18 @@ bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::
 		return true;
 	}
 
-	std::string headerBlock = raw.substr(0, headerEnd);
+	parseHeaders(raw.substr(0, headerEnd), headers);
 	body = raw.substr(headerEnd + separatorLen);
+	return true;
+}
 
+/**
+ * Convierto el bloque de cabeceras (sin la linea en blanco final) en un mapa.
+ * Las lineas sin ':' se ignoran.
+ */
+void CgiHandler::parseHeaders(const std::string &headerBlock,
+							  std::map<std::string, std::string> &headers)
+{
 	std::istringstream stream(headerBlock);
 	std::string line;
 	while (std::getline(stream, line))
@@ -577,6 +559,4 @@ bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::
 
 		headers[key] = value;
 	}
-
-	return true;
 }
