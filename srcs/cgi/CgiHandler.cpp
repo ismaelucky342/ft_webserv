@@ -5,15 +5,14 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <cerrno>
-#include <cstring>
-#include <iostream>
 #include <sstream>
 #include <cctype>
 #include <cstdlib>
 
 CgiHandler::CgiHandler()
 	: _state(NOT_STARTED), _pid(-1), _stdinFd(-1), _stdoutFd(-1), _bodyBytesSent(0),
-	  _startTime(0), _lastWaitError(0), _terminationSignalSent(false), _lastKillError(0)
+	  _headerSearchPos(0), _headersParsed(false), _hasContentLength(false),
+	  _expectedOutputSize(0), _startTime(0)
 {
 }
 
@@ -134,8 +133,6 @@ bool CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], cons
 	_stdinFd = inPipe[1];
 	_stdoutFd = outPipe[0];
 	_pid = childPid;
-	_terminationSignalSent = false;
-	_lastKillError = 0;
 
 	if (fcntl(_stdinFd, F_SETFL, O_NONBLOCK) == -1)
 		return false;
@@ -197,6 +194,10 @@ CgiHandler::StdinWriteResult CgiHandler::writeToStdin()
 /**
  * Leo del pipe de salida. Solo debo llamar a esto tras recibir POLLIN
  * del poll() principal sobre getStdoutFd().
+ *
+ * La salida esta completa con EOF o, si el script mando Content-Length, al
+ * recibir esos bytes. En ambos casos cierro stdout y paso a DONE, aunque el
+ * proceso siga vivo: recogerlo es un asunto aparte (ver checkTermination).
  */
 void CgiHandler::readFromStdout()
 {
@@ -206,18 +207,87 @@ void CgiHandler::readFromStdout()
 	char buffer[4096];
 	ssize_t n = read(_stdoutFd, buffer, sizeof(buffer));
 
+	if (n < 0)
+		return; // Nada listo todavia, reintento en el siguiente POLLIN.
 	if (n > 0)
 	{
 		_rawOutput.append(buffer, static_cast<size_t>(n));
+		if (!hasFullContentLength())
+			return;
 	}
-	else if (n == 0)
+	closeStdout();
+	_state = DONE;
+}
+
+/**
+ * Convierte el valor de Content-Length. Solo acepta digitos (con espacios
+ * alrededor) y rechaza los valores que no caben en size_t.
+ */
+static bool parseContentLength(const std::string &value, size_t &length)
+{
+	size_t first = value.find_first_not_of(" \t");
+	if (first == std::string::npos)
+		return false;
+	size_t last = value.find_last_not_of(" \t");
+	const size_t maxSize = static_cast<size_t>(-1);
+
+	length = 0;
+	for (size_t i = first; i <= last; ++i)
 	{
-		// EOF real: el script ha terminado de escribir. Segun el subject,
-		// si el CGI no manda Content-Length, este EOF es lo que marca el
-		// final de la respuesta; el proceso se comprueba por separado sin bloquear.
-		closeStdout();
+		if (value[i] < '0' || value[i] > '9')
+			return false;
+		size_t digit = static_cast<size_t>(value[i] - '0');
+		if (length > (maxSize - digit) / 10)
+			return false;
+		length = length * 10 + digit;
 	}
-	// n < 0: nada listo todavia, reintento en el siguiente POLLIN.
+	return true;
+}
+
+/**
+ * Compruebo si ya tengo las cabeceras y todos los bytes de body que anuncio
+ * el CGI. Las cabeceras pueden llegar partidas en varias lecturas, y las
+ * analizo una sola vez. Sin un Content-Length valido devuelvo siempre false:
+ * entonces el final lo marca EOF. Si el script escribe de mas, lo descarto.
+ */
+bool CgiHandler::hasFullContentLength()
+{
+	if (!_headersParsed)
+	{
+		size_t headerEnd;
+		size_t separatorLen;
+		if (!findHeaderEnd(_rawOutput, _headerSearchPos, headerEnd, separatorLen))
+		{
+			// El separador puede quedar partido entre dos lecturas: la proxima
+			// busqueda empieza 3 bytes antes del final ("\r\n\r" + "\n").
+			_headerSearchPos = _rawOutput.size() > 3 ? _rawOutput.size() - 3 : 0;
+			return false;
+		}
+		_headersParsed = true;
+
+		size_t bodyStart = headerEnd + separatorLen;
+		std::map<std::string, std::string> headers;
+		std::string emptyBody;
+		splitOutput(_rawOutput.substr(0, bodyStart), headers, emptyBody);
+		for (std::map<std::string, std::string>::const_iterator it = headers.begin();
+			 it != headers.end(); ++it)
+		{
+			std::string key = it->first;
+			for (size_t i = 0; i < key.size(); ++i)
+				key[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(key[i])));
+			size_t length;
+			if (key == "content-length" && parseContentLength(it->second, length)
+				&& length <= static_cast<size_t>(-1) - bodyStart)
+			{
+				_hasContentLength = true;
+				_expectedOutputSize = bodyStart + length;
+			}
+		}
+	}
+	if (!_hasContentLength || _rawOutput.size() < _expectedOutputSize)
+		return false;
+	_rawOutput.resize(_expectedOutputSize);
+	return true;
 }
 
 bool CgiHandler::isComplete() const
@@ -249,7 +319,8 @@ const std::string &CgiHandler::getRawOutput() const
 }
 
 /**
- * Solicita terminar el CGI; el server conservara el handler hasta recogerlo.
+ * Mata el CGI sin esperarlo; el server conserva el handler hasta recogerlo.
+ * La comprobacion de estado evita mandar la señal mas de una vez.
  */
 void CgiHandler::requestTermination()
 {
@@ -257,65 +328,40 @@ void CgiHandler::requestTermination()
 		return;
 
 	_state = TERMINATING;
-	sendTerminationSignal();
+	if (_pid > 0)
+		kill(_pid, SIGKILL);
 	closeStdin();
 	closeStdout();
 }
 
+/**
+ * Intenta recoger al hijo sin bloquear. Si ya se respondio al cliente (DONE)
+ * dejo que el script acabe por su cuenta, pero lo mato si agota el timeout.
+ *
+ * @return true si ya no queda proceso que recoger y se puede borrar el handler.
+ */
 bool CgiHandler::checkTermination()
 {
-	if (_state != TERMINATING && _state != TIMED_OUT)
-		return false;
-
-	sendTerminationSignal(); // Reintenta SIGKILL si el intento anterior falló.
-	ChildReapResult result = reapChild();
-	return result == CHILD_REAPED || result == CHILD_NOT_WAITABLE;
+	if (reapChild())
+		return true;
+	if (_state == DONE && time(NULL) - _startTime >= TIMEOUT_SECONDS)
+		requestTermination(); // Se recogera en una vuelta posterior del loop.
+	return false;
 }
 
 /**
  * La espera bloqueante queda solo para la destruccion final, nunca para el
- * timeout ni para fallos de arranque procesados dentro del loop del servidor.
+ * loop del servidor. Tras SIGKILL el hijo termina enseguida.
  */
 void CgiHandler::terminate()
 {
 	if (_pid > 0)
 	{
-		if (!sendTerminationSignal())
-		{
-			closeStdin();
-			closeStdout();
-			return;
-		}
-		pid_t childPid = _pid;
-		ChildReapResult result = reapChild(true);
-		if (result != CHILD_REAPED)
-			std::cerr << "waitpid did not reap CGI pid " << childPid
-					  << " during final cleanup" << std::endl;
+		kill(_pid, SIGKILL);
+		reapChild(true);
 	}
 	closeStdin();
 	closeStdout();
-}
-
-bool CgiHandler::sendTerminationSignal()
-{
-	if (_pid <= 0 || _terminationSignalSent)
-		return true;
-
-	if (kill(_pid, SIGKILL) == 0 || errno == ESRCH)
-	{
-		_terminationSignalSent = true;
-		_lastKillError = 0;
-		return true;
-	}
-
-	int killError = errno;
-	if (_lastKillError != killError)
-	{
-		std::cerr << "kill(SIGKILL) failed for CGI pid " << _pid
-				  << ": " << std::strerror(killError) << std::endl;
-		_lastKillError = killError;
-	}
-	return false;
 }
 
 void CgiHandler::closeStdin()
@@ -337,48 +383,26 @@ void CgiHandler::closeStdout()
 }
 
 /**
- * Distingue hijo vivo, recogido, no esperable y error; el modo bloqueante se
- * reserva para terminate(), fuera del camino normal del loop.
+ * Recoge al hijo con waitpid(). Con WNOHANG, waitpid devuelve 0 inmediatamente
+ * si el hijo sigue vivo; el modo bloqueante se reserva para terminate().
+ *
+ * @return false si el hijo sigue vivo, true si ya no queda nada que recoger.
  */
-CgiHandler::ChildReapResult CgiHandler::reapChild(bool blocking)
+bool CgiHandler::reapChild(bool blocking)
 {
 	if (_pid <= 0)
-		return CHILD_REAPED;
-	
-	int status;
-	pid_t result;
+		return true;
 
+	pid_t result;
 	do
 	{
-		result = waitpid(_pid, &status, blocking ? 0 : WNOHANG); //WNOHANG hace que waitpid devuelva inmediatamente si el hijo sigue vivo, en lugar de bloquear hasta que termine (devuelve 0 si el hijo no ha terminado todavia).
-	} while (result == -1 && errno == EINTR); // Reintento si waitpid fue interrumpido por una señal.
-	if (result == _pid)
-	{
-		_pid = -1;
-		_lastWaitError = 0;
-		return CHILD_REAPED;
-	}
-	if (result == 0)
-	{
-		_lastWaitError = 0;
-		return CHILD_RUNNING;
-	}
-	if (errno == ECHILD)
-	{
-		// No queda un hijo esperable con este PID; evitamos conservarlo como valido.
-		_pid = -1;
-		_lastWaitError = 0;
-		return CHILD_NOT_WAITABLE;
-	}
+		result = waitpid(_pid, NULL, blocking ? 0 : WNOHANG);
+	} while (result == -1 && errno == EINTR); // Reintento si una señal interrumpio waitpid.
 
-	int waitError = errno;
-	if (_lastWaitError != waitError)
-	{
-		std::cerr << "waitpid failed for CGI pid " << _pid
-				  << ": " << std::strerror(waitError) << std::endl;
-		_lastWaitError = waitError;
-	}
-	return CHILD_WAIT_ERROR;
+	if (result == 0)
+		return false;
+	_pid = -1; // Recogido, o ya no existe un hijo esperable con ese PID.
+	return true;
 }
 
 /**
@@ -489,6 +513,31 @@ char **CgiHandler::envToArgv(const std::vector<std::string> &env) const
 }
 
 /**
+ * Busco a partir de "from" el final de las cabeceras: el separador ("\r\n\r\n"
+ * o "\n\n") que aparezca primero. El otro podria formar parte del body.
+ */
+bool CgiHandler::findHeaderEnd(const std::string &raw, size_t from, size_t &headerEnd,
+							   size_t &separatorLen)
+{
+	size_t crlf = raw.find("\r\n\r\n", from);
+	size_t lf = raw.find("\n\n", from);
+
+	if (crlf == std::string::npos && lf == std::string::npos)
+		return false;
+	if (lf == std::string::npos || (crlf != std::string::npos && crlf < lf))
+	{
+		headerEnd = crlf;
+		separatorLen = 4;
+	}
+	else
+	{
+		headerEnd = lf;
+		separatorLen = 2;
+	}
+	return true;
+}
+
+/**
  * Separo la salida cruda del CGI en headers + body. El formato CGI
  * estandar es: cabeceras tipo "Clave: valor", una linea en blanco, y el
  * body. Si el script no imprime ninguna cabecera, trato todo como body
@@ -497,18 +546,13 @@ char **CgiHandler::envToArgv(const std::vector<std::string> &env) const
 bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::string> &headers,
 							 std::string &body)
 {
-	size_t headerEnd = raw.find("\r\n\r\n");
-	size_t separatorLen = 4;
+	size_t headerEnd;
+	size_t separatorLen;
 
-	if (headerEnd == std::string::npos)
+	if (!findHeaderEnd(raw, 0, headerEnd, separatorLen))
 	{
-		headerEnd = raw.find("\n\n");
-		separatorLen = 2;
-		if (headerEnd == std::string::npos)
-		{
-			body = raw;
-			return true;
-		}
+		body = raw;
+		return true;
 	}
 
 	std::string headerBlock = raw.substr(0, headerEnd);
@@ -535,29 +579,4 @@ bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::
 	}
 
 	return true;
-}
-
-/**
- * Cheks if the CGI process has finished without blocking; distinguishes between failure and still running.
- * 
- * @return true if the CGI process has completed, false otherwise.
- */
-bool CgiHandler::checkProcess()
-{
-	if (_state != RUNNING) // Si el CGI ya terminó o falló o esta en timeout, no hace falta checkear nada.
-		return false;
-
-	ChildReapResult result = reapChild();
-	if (result == CHILD_WAIT_ERROR || result == CHILD_NOT_WAITABLE)
-	{
-		_state = FAILED;
-		return true;
-	}
-	if (result == CHILD_RUNNING)
-		return false;
-
-	if (_stdoutFd == -1) // Si el stdout ya está cerrado, significa que el CGI terminó de escribir y hemos recogido al hijo. Marcamos el estado como DONE. En caso de que hayamos recogido al hijo pero aun no hayamos leido todo el stdout, no marcamos DONE hasta que se cierre el stdout.
-		_state = DONE;
-
-	return _state == DONE; // Devuelvo true si el CGI ha terminado y hemos recogido al hijo, false si sigue vivo o si aún queda stdout por leer.
 }

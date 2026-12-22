@@ -31,14 +31,13 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 
 ## 1. Errores reales
 
-### 1.1 `waitpid()` bloqueante y resultado ignorado (CORREGIDO PARCIALMENTE)
+### 1.1 `waitpid()` bloqueante y resultado ignorado (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
-- **Dónde:** `CgiHandler::readFromStdout()`, `CgiHandler::reapChild()`, `CgiHandler::terminate()`, `Server::checkCgiProcesses()` y `Server::checkCgiTimeouts()`.
-- **Corregido:** EOF de stdout y finalización del proceso se comprueban por separado. El loop usa `waitpid(..., WNOHANG)`, reintenta `EINTR`, conserva el PID mientras el hijo siga vivo, y gestiona `ECHILD` y otros errores explícitamente. En timeout o desconexión se envía `SIGKILL` y el handler se conserva para recoger al hijo en vueltas posteriores de `checkCgiProcesses()`.
-- **Escenario cubierto:** un CGI cierra stdout y sigue ejecutándose; el servidor debe seguir atendiendo otras peticiones y devolver `504` cuando venza el timeout, sin perder la referencia al hijo.
-- **Pendiente:** `terminate()` aún puede esperar bloqueantemente durante destrucción del handler o fallo de arranque; ya no se usa para la terminación normal por timeout/desconexión dentro del loop. Tampoco se interpreta el código de salida CGI; habría que acordar qué respuesta dar cuando el script produjo salida pero terminó con código distinto de cero.
-- **Afecta:** `CgiHandler`, `Server::runLoop`, `Server::checkCgiTimeouts`, `Server::~Server`.
-- **Prioridad:** revisar los casos pendientes en una auditoría posterior.
+- **Dónde:** `CgiHandler::readFromStdout()`, `CgiHandler::reapChild()`, `CgiHandler::checkTermination()`, `Server::finishCgi()` y `Server::checkCgiProcesses()`.
+- **Corregido:** "salida completa" y "proceso recogido" son dos pasos independientes. En cuanto la salida está completa se responde al cliente; después el handler pasa a `_cgiReapers`, que recoge al hijo con `waitpid(..., WNOHANG)` en cada vuelta del loop. Si el hijo supera el timeout, se le envía `SIGKILL` y se recoge en una vuelta posterior.
+- **Escenario cubierto:** un CGI cierra stdout y sigue ejecutándose; el cliente recibe su respuesta inmediatamente, el servidor sigue atendiendo otras peticiones y el hijo acaba recogido.
+- **A tener en cuenta:** `terminate()` espera de forma bloqueante, pero solo desde el destructor y tras `SIGKILL`. El código de salida del CGI no se interpreta: si el script produjo salida, se responde con ella.
+- **Afecta:** `CgiHandler`, `Server::runLoop`, `Server::~Server`.
 
 ### 1.2 `fcntl()` sin `F_GETFL` y sin comprobación de errores (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
@@ -131,7 +130,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `Server` (gestión de errores CGI), posiblemente `Client`/estado por cliente.
 - **Prioridad:** alta / integración.
 
-### 1.10 Salida CGI: siempre se espera EOF aunque el CGI envíe `Content-Length`
+### 1.10 Salida CGI: siempre se espera EOF aunque el CGI envíe `Content-Length` (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `CgiHandler::readFromStdout()` (`srcs/cgi/CgiHandler.cpp:181-203`), `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1578-1584`).
 - **Qué pasa:** el estado `DONE` solo se marca cuando `read()` devuelve `0` (EOF). El `Content-Length` que pueda devolver el CGI se ignora por completo. El subject dice: *“If no content_length is returned from the CGI, EOF will mark the end of the returned data”*; si el CGI sí devuelve `Content-Length`, el servidor podría considerar terminada la lectura al recibir esos bytes, sin esperar a que el script cierre stdout.

@@ -244,7 +244,7 @@ void Server::runLoop()
 		}
 		checkClientTimeouts(); // desconecta clientes inactivos (usa removeClient).
 		checkCgiTimeouts(); // mata los CGI que superen el timeout y responde 504 al cliente.
-		checkCgiProcesses(); // Comprueba si algún proceso CGI ha terminado y construye la respuesta para el cliente.
+		checkCgiProcesses(); // Recoge sin bloquear los procesos CGI que ya no están asociados a un cliente.
 		cleanupDisconnectedClients(); // Limpiamos los clientes desconectados del vector de pollfd (marcados con -1) para no seguir escuchando en ellos. No se eliminan en el momento del problema para no tener problemas de indices en el recorrido del vector de pollfd. Se hace al final de la vuelta del bucle para que no afecte a la iteración actual.
 	}
 }
@@ -1466,8 +1466,14 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 	if (revents & (POLLIN | POLLHUP)) //El POLLHUP se puede dar si el CGI ha terminado de escribir la salida y ha cerrado el pipe, pero aun no ha terminado el proceso. Por eso, como puede haber salida pendiente de leer, no podemos asumir que el CGI ha terminado y debemos seguir leyendo hasta que nos devuelva 0 bytes (EOF).
 		cgi->readFromStdout();
 
-	if (cgi->getStdoutFd() == -1) // EOF: dejamos de vigilar el pipe; checkCgiProcesses comprobara si el hijo tambien termino.
+	if (cgi->getStdoutFd() == -1) // Salida completa (EOF o Content-Length alcanzado): dejamos de vigilar el pipe.
 		removePollFd(fd);
+
+	if (cgi->isComplete()) // Respondemos ya, aunque el proceso hijo siga vivo.
+	{
+		finishCgi(clientFd);
+		return;
+	}
 
 	if (revents & POLLERR)
 		failCgi(clientFd, INTERNAL_SERVER_ERROR);
@@ -1476,7 +1482,8 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 
 /**
  * Construye la respuesta HTTP a partir de la salida cruda del CGI y la deja
- * lista para enviarse al cliente.
+ * lista para enviarse al cliente. El handler pasa a _cgiReapers: el hijo puede
+ * seguir vivo y hacer delete aqui bloquearia el loop esperandolo.
  */
 void Server::finishCgi(int clientFd)
 {
@@ -1484,12 +1491,11 @@ void Server::finishCgi(int clientFd)
 	if (it == _cgiHandlers.end())
 		return;
 	CgiHandler *cgi = it->second;
-	int stdinFd = cgi->getStdinFd();
-	int stdoutFd = cgi->getStdoutFd();
-	if (stdinFd != -1)
-		removePollFd(stdinFd);
-	if (stdoutFd != -1)
-		removePollFd(stdoutFd);
+	if (cgi->getStdinFd() != -1) // El CGI ya ha respondido: no hace falta enviarle el resto del body.
+	{
+		removePollFd(cgi->getStdinFd());
+		cgi->closeStdin();
+	}
 
 	bool emptyOutput = cgi->getRawOutput().empty(); // Sin salida lo mas probable es que execve fallara (script inexistente, interprete no encontrado...).
 	HTTPResponse response;
@@ -1498,8 +1504,8 @@ void Server::finishCgi(int clientFd)
 	else
 		response = buildCgiResponse(*cgi);
 
-	delete cgi;
 	_cgiHandlers.erase(it);
+	_cgiReapers.push_back(cgi);
 
 	std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
 	if (clientIt == _clients.end())
@@ -1582,30 +1588,13 @@ void Server::checkCgiTimeouts()
 }
 
 /**
- * Revisa CGI activos y recoge en segundo plano los procesos cancelados.
+ * Recoge en segundo plano los procesos CGI ya desvinculados de su cliente.
  */
 void Server::checkCgiProcesses()
 {
-	std::map<int, CgiHandler *>::iterator it = _cgiHandlers.begin();
-
-	while (it != _cgiHandlers.end()) // CGIs todavía asociados a una petición de cliente
-	{
-		int clientFd = it->first;
-		CgiHandler *cgi = it->second;
-		++it;
-
-		if (cgi->checkProcess()) // Comprueba si el proceso hijo ha terminado y recoge su estado. Si el proceso ha terminado, devuelve true; si no, devuelve false.
-		{
-			if (cgi->getState() == CgiHandler::FAILED)
-				failCgi(clientFd, INTERNAL_SERVER_ERROR); // Un fallo de waitpid no debe pasar como CGI correcto.
-			else
-				finishCgi(clientFd);
-		}
-	}
-
 	for (size_t i = 0; i < _cgiReapers.size();) // CGIs a los que ya se respondió (o cuyo cliente se desconectó), pero cuyo proceso aún debemos recoger
 	{
-		if (_cgiReapers[i]->checkTermination()) // Si ya ha sido recogido o era un proceso no recogible (zombie), lo borramos de la lista de reapers. Esto evita que se acumulen objetos CgiHandler de procesos ya terminados.
+		if (_cgiReapers[i]->checkTermination()) // Si ya ha sido recogido o ya no existe, lo borramos de la lista de reapers. Esto evita que se acumulen objetos CgiHandler de procesos ya terminados.
 		{
 			delete _cgiReapers[i]; // Se libera el handler solo despues de recoger al hijo.
 			_cgiReapers.erase(_cgiReapers.begin() + i);

@@ -36,8 +36,7 @@ public:
 	{
 		NOT_STARTED,
 		RUNNING,
-		DONE,
-		FAILED,
+		DONE, // salida completa; el proceso hijo puede seguir vivo
 		TIMED_OUT,
 		TERMINATING
 	};
@@ -89,11 +88,11 @@ public:
 
 	// Leo del pipe de stdout y acumulo en el buffer interno.
 	// OJO: solo debo llamar a esto cuando poll() marque POLLIN en getStdoutFd().
-	// Al detectar EOF cierro stdout; checkProcess confirma aparte que el hijo salio.
+	// Con EOF, o al recibir los bytes de Content-Length, cierro stdout y paso a DONE.
 	void readFromStdout();
 
-	// Devuelvo true cuando el CGI ha terminado de escribir (EOF) y ya
-	// he recogido el proceso con waitpid.
+	// Devuelvo true cuando la salida esta completa y ya se puede responder.
+	// No implica que el proceso haya terminado: eso lo gestiona checkTermination().
 	bool isComplete() const;
 
 	// Devuelvo true si se ha superado el timeout y solicito terminar el CGI
@@ -106,9 +105,11 @@ public:
 	// con splitOutput() una vez isComplete() sea true.
 	const std::string &getRawOutput() const;
 
-	// Solicito terminar el hijo y cierro sus pipes; el server lo recoge despues
-	// llamando a checkTermination() desde el loop principal.
+	// Mato al hijo sin esperarlo y cierro sus pipes.
 	void requestTermination();
+
+	// Intento recoger al hijo sin bloquear; el server lo llama en cada vuelta del
+	// loop. Devuelvo true cuando ya se puede borrar el handler.
 	bool checkTermination();
 
 	// Limpieza final bloqueante para el destructor; no usar en el loop del server.
@@ -125,9 +126,6 @@ public:
 	static bool splitOutput(const std::string &raw, std::map<std::string, std::string> &headers,
 							 std::string &body);
 
-	// Comprueba sin bloquear si el CGI terminó; separa fallo de proceso vivo.
-	bool checkProcess();
-
 private:
 	State _state;
 	pid_t _pid;
@@ -138,19 +136,13 @@ private:
 	size_t _bodyBytesSent;
 	std::string _rawOutput;
 
-	time_t _startTime;
-	int _lastWaitError; // errno de la ultima llamada a waitpid() que devolvio error (0 si no hubo error)
-	bool _terminationSignalSent;
-	int _lastKillError;
-	static const int TIMEOUT_SECONDS = 10;
+	size_t _headerSearchPos;	// desde donde seguir buscando el final de las cabeceras
+	bool _headersParsed;		// ya he visto el final de las cabeceras
+	bool _hasContentLength;		// el CGI ha mandado un Content-Length valido
+	size_t _expectedOutputSize; // cabeceras + separador + Content-Length
 
-	enum ChildReapResult // describe el resultado de una llamada concreta a waitpid()
-	{
-		CHILD_RUNNING,		// el hijo sigue vivo
-		CHILD_REAPED,		// el hijo terminó y fue recogido con waitpid()
-		CHILD_NOT_WAITABLE, // no queda un hijo esperable con ese PID (ECHILD)
-		CHILD_WAIT_ERROR	// waitpid() devolvió error (errno != ECHILD)
-	};
+	time_t _startTime;
+	static const int TIMEOUT_SECONDS = 10;
 
 	// --- Helpers de start(), separados para que cada uno se entienda solo ---
 
@@ -166,8 +158,10 @@ private:
 	bool setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request);
 
 	void closeStdout();
-	ChildReapResult reapChild(bool blocking = false);
-	bool sendTerminationSignal();
+	bool reapChild(bool blocking = false);
+	bool hasFullContentLength();
+	static bool findHeaderEnd(const std::string &raw, size_t from, size_t &headerEnd,
+							  size_t &separatorLen);
 
 	std::vector<std::string> buildEnv(const Request &request) const;
 	char **envToArgv(const std::vector<std::string> &env) const;

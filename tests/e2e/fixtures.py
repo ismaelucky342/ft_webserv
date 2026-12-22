@@ -161,6 +161,48 @@ os.close(1)
 while True:
     time.sleep(1)
 '''
+        length_alive_script = '''#!/usr/bin/env python3
+import os
+import sys
+import time
+with open("length_alive.pid", "w") as marker:
+    marker.write(str(os.getpid()))
+sys.stdout.write("Content-Type: text/plain\\nContent-Length: 5\\n\\nHELLO")
+sys.stdout.flush()
+time.sleep(3)
+with open("length_alive.done", "w") as marker:
+    marker.write("ok")
+'''
+        # Casos de Content-Length segun la query. Los que terminan en "alive"
+        # solo pueden responder a tiempo si el servidor no espera a EOF.
+        length_cases_script = '''#!/usr/bin/env python3
+import os
+import time
+def out(data):
+    os.write(1, data)
+case = os.environ.get("QUERY_STRING", "")
+if case == "split":
+    for part in (b"Content-Type: text/plain\\r\\ncontent-LEN", b"gth: 10\\r\\n\\r",
+                 b"\\nHELLO", b"WORLD"):
+        out(part)
+        time.sleep(0.2)
+    time.sleep(5)
+elif case == "extra":
+    out(b"Content-Length: 5\\n\\nHELLOSOBRA")
+    time.sleep(5)
+elif case == "zero":
+    out(b"Content-Length: 0\\n\\n")
+    time.sleep(5)
+elif case == "invalid":
+    out(b"Content-Length: 5abc\\n\\nHELLOWORLD")
+elif case == "overflow":
+    out(b"Content-Length: 99999999999999999999999\\n\\nHELLOWORLD")
+elif case == "short":
+    out(b"Content-Length: 50\\n\\nHELLO")
+elif case == "mixed":
+    out(b"Content-Length: 10\\n\\nABC\\r\\n\\r\\nDEF")
+    time.sleep(5)
+'''
         status_script = '''#!/usr/bin/env python3
 print("Status: 404 Not Found")
 print("Content-Type: text/plain")
@@ -212,6 +254,8 @@ echo "SHELL_CGI_OK"
         _write_file(cgi_dir / "error.py", error_script, executable=True)
         _write_file(cgi_dir / "infinite.py", infinite_script, executable=True)
         _write_file(cgi_dir / "close_stdout.py", close_stdout_script, executable=True)
+        _write_file(cgi_dir / "length_alive.py", length_alive_script, executable=True)
+        _write_file(cgi_dir / "length_cases.py", length_cases_script, executable=True)
         _write_file(cgi_dir / "status.py", status_script, executable=True)
         _write_file(cgi_dir / "invalid_status.py", invalid_status_script, executable=True)
         _write_file(cgi_dir / "redirect.py", redirect_script, executable=True)

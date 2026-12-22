@@ -1,7 +1,6 @@
 """Suites de CGI: GET CGI, POST CGI, errores/timeout y subida."""
 
 import os
-import threading
 import time
 
 import colors
@@ -225,46 +224,70 @@ def suite_cgi_errors(runner, env):
         require_status(response, 504)
         return f"script CGI en bucle infinito devuelve 504 tras {elapsed:.1f}s"
 
-    def test_closed_stdout_does_not_block_loop():
-        pid_file = env.root_a / "cgi-bin" / "close_stdout.pid"
-        result = {}
-
-        def request_long_cgi():
-            try:
-                result["response"] = call(
-                    env, "a", "GET", "/cgi-bin/close_stdout.py", timeout=18.0
-                )
-            except Exception as error:
-                result["error"] = error
-
-        worker = threading.Thread(target=request_long_cgi, daemon=True)
-        worker.start()
-
-        deadline = time.time() + 3.0
-        while not pid_file.exists() and worker.is_alive() and time.time() < deadline:
-            time.sleep(0.01)
-        require(pid_file.exists(), "el CGI no llegó a cerrar stdout")
-        child_pid = int(pid_file.read_text())
-
-        other_response = call(env, "a", "GET", "/cgi-bin/hello.py", timeout=3.0)
-        require_status(other_response, 200)
-
-        worker.join(timeout=20.0)
-        require(not worker.is_alive(), "el CGI que cerró stdout no recibió respuesta")
-        require("error" not in result, f"falló la petición CGI: {result.get('error')}")
-        require_status(result["response"], 504)
-
-        deadline = time.time() + 3.0
+    def wait_reaped(pid, timeout):
+        """Espera a que el proceso desaparezca (un zombie sigue existiendo)."""
+        deadline = time.time() + timeout
         while time.time() < deadline:
             try:
-                os.kill(child_pid, 0)
+                os.kill(pid, 0)
             except ProcessLookupError:
-                break
+                return
             time.sleep(0.05)
-        else:
-            raise Fail(f"el proceso CGI {child_pid} sigue sin recogerse tras el timeout")
+        raise Fail(f"el proceso CGI {pid} sigue sin recogerse tras {timeout:.0f}s")
 
-        return "stdout cerrado: el loop atiende otra petición y recoge el CGI tras 504"
+    def timed_get(path):
+        """GET que debe responder sin esperar a que termine el proceso CGI."""
+        start = time.time()
+        response = call(env, "a", "GET", path, timeout=18.0)
+        elapsed = time.time() - start
+        require(elapsed < 2.0, f"{path} tardó {elapsed:.1f}s; se esperaba menos de 2s")
+        return response
+
+    def test_closed_stdout_answers_and_reaps():
+        response = timed_get("/cgi-bin/close_stdout.py")
+        require_status(response, 200)
+        child_pid = int((env.root_a / "cgi-bin" / "close_stdout.pid").read_text())
+
+        other_response = timed_get("/cgi-bin/hello.py")
+        require_status(other_response, 200)
+
+        wait_reaped(child_pid, 14.0)
+        return "stdout cerrado: responde 200 al momento y mata al CGI tras el timeout"
+
+    def test_content_length_alive():
+        response = timed_get("/cgi-bin/length_alive.py")
+        require_status(response, 200)
+        require(response.body == b"HELLO", f"body recibido: {snippet(response.body)!r}")
+        cgi_dir = env.root_a / "cgi-bin"
+        require(not (cgi_dir / "length_alive.done").exists(),
+                "la respuesta llegó cuando el CGI ya había terminado")
+
+        other_response = timed_get("/cgi-bin/hello.py")
+        require_status(other_response, 200)
+
+        wait_reaped(int((cgi_dir / "length_alive.pid").read_text()), 6.0)
+        require((cgi_dir / "length_alive.done").exists(),
+                "el CGI murió antes de terminar su trabajo")
+        return "Content-Length completo: responde sin esperar EOF y deja acabar al CGI"
+
+    def test_content_length_cases():
+        cases = (
+            ("split", b"HELLOWORLD"),
+            ("extra", b"HELLO"),
+            ("zero", b""),
+            ("invalid", b"HELLOWORLD"),
+            ("overflow", b"HELLOWORLD"),
+            ("short", b"HELLO"),
+            ("mixed", b"ABC\r\n\r\nDEF"),
+        )
+        for case, expected in cases:
+            response = timed_get(f"/cgi-bin/length_cases.py?{case}")
+            require_status(response, 200)
+            require(response.body == expected,
+                    f"caso {case}: body {snippet(response.body)!r}; se esperaba {expected!r}")
+            require(response.header("content-length") == str(len(expected)),
+                    f"caso {case}: Content-Length {response.header('content-length')!r}")
+        return "partido, sobrante, cero, inválido, desbordado, corto y separadores mezclados"
 
     def test_alive_after_errors():
         response = call(env, "a", "GET", "/cgi-bin/hello.py?after=1")
@@ -274,7 +297,9 @@ def suite_cgi_errors(runner, env):
 
     runner.check("CGI con error devuelve 500", test_error_script)
     runner.check("CGI en bucle infinito devuelve 504", test_infinite_script)
-    runner.check("cerrar stdout no bloquea y el CGI se recoge", test_closed_stdout_does_not_block_loop)
+    runner.check("cerrar stdout responde y el CGI se recoge", test_closed_stdout_answers_and_reaps)
+    runner.check("CGI con Content-Length que sigue vivo", test_content_length_alive)
+    runner.check("CGI: casos límite de Content-Length", test_content_length_cases)
     runner.check("webserv sigue vivo tras los errores CGI", test_alive_after_errors)
 
 
