@@ -23,7 +23,7 @@
  */
 Client::Client(int clientFd, ServerSocket &serverSocket)
 	: _fd(clientFd), _serverSocket(serverSocket), _keepAlive(false), _lastActivity(time(NULL)),
-		_bytesSent(0), _fileFd(-1), _fileBytesRemaining(0)
+		_bytesSent(0), _fileFd(-1), _fileBytesRemaining(0), _config(NULL)
 {
 	DEBUG_OUT << BOLD_GREEN << "Client constructor called " << this << RESET << std::endl;
 }
@@ -38,7 +38,8 @@ Client::Client(int clientFd, ServerSocket &serverSocket)
 Client::Client(const Client &other)
 	: _fd(other._fd), _serverSocket(other._serverSocket), _recvBuffer(other._recvBuffer), _keepAlive(other._keepAlive),
 	  _lastActivity(other._lastActivity), _sendBuffer(other._sendBuffer), _bytesSent(other._bytesSent),
-	   _fileFd(other._fileFd), _fileBytesRemaining(other._fileBytesRemaining), _request(other._request)
+	   _fileFd(other._fileFd), _fileBytesRemaining(other._fileBytesRemaining), _request(other._request),
+	   _config(other._config)
 {
 	DEBUG_OUT << BOLD_GREEN << "Client copy constructor called " << this << " from " << &other << RESET << std::endl;
 }
@@ -205,6 +206,28 @@ const HTTPRequest &Client::getRequest() const
 }
 
 /**
+ * Get the virtual server configuration of the current request.
+ * Only set while a CGI is running (see Server::tryStartCgi), NULL otherwise.
+ *
+ * @return A pointer to the Config, or NULL if none has been stored.
+ */
+const Config *Client::getConfig() const
+{
+	return _config;
+}
+
+/**
+ * Store the virtual server configuration of the current request, so that
+ * errors produced after leaving processNextRequest (CGI) can use error_page.
+ *
+ * @param config The configuration to store.
+ */
+void Client::setConfig(const Config *config)
+{
+	_config = config;
+}
+
+/**
  * Set whether the client connection should be kept alive.
  * 
  * @param keepAlive True to keep the connection alive, false otherwise.
@@ -289,6 +312,7 @@ void Client::reset()
 	clearSendBuffer();
 	resetBytesSent();
 	clearRequest();
+	_config = NULL;
 }
 
 /**

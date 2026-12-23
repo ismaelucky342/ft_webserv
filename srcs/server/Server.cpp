@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/21 12:51:40 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/23 16:48:51 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -1321,6 +1321,7 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 	}
 
 	_cgiHandlers[client.getFd()] = cgi;
+	client.setConfig(config); // Lo guardamos para que los errores del CGI (fuera ya de processNextRequest) puedan usar error_page.
 	if (cgi->getStdinFd() != -1)
 		addPollFd(cgi->getStdinFd(), POLLOUT); // En GET no hay body y stdin ya se ha cerrado.
 	if (cgi->getStdoutFd() != -1)
@@ -1425,6 +1426,12 @@ CgiHandler *Server::getCgiByFd(int fd, int &clientFd, bool &isStdin)
 
 /**
  * Gestiona un evento de poll() sobre un fd de CGI.
+ *
+ * Los errores se lanzan como HTTPException (igual que en processNextRequest) y
+ * se capturan aqui, en un unico punto: failCgi() descarta el CGI y responde con
+ * la pagina de error configurada (error_page) o la predeterminada.
+ * CgiHandler no lanza HTTPException: solo informa de su estado y es Server quien
+ * decide el error HTTP.
  */
 void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 {
@@ -1433,57 +1440,60 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 		return;
 	CgiHandler *cgi = it->second;
 
-	if (revents & POLLNVAL)
+	try
 	{
-		failCgi(clientFd, INTERNAL_SERVER_ERROR);
-		return;
-	}
+		if (revents & POLLNVAL)
+			throw HTTPException(INTERNAL_SERVER_ERROR, false);
 
-	if (isStdin)
-	{
-		// El CGI puede cerrar su stdin antes de que terminemos de enviar el body.
-		// En este extremo de escritura suele notificarse con POLLERR; contemplamos
-		// POLLHUP como caso defensivo. Cerramos y retiramos el fd, pero no el proceso.
-		if (revents & (POLLHUP | POLLERR)) 
+		if (isStdin)
 		{
-			cgi->closeStdin();
-			removePollFd(fd);
-			return;
-		}
-		if (revents & POLLOUT)
-		{
-			if (cgi->writeToStdin() == CgiHandler::STDIN_WRITE_FAILED)
+			// El CGI puede cerrar su stdin antes de que terminemos de enviar el body.
+			// En este extremo de escritura suele notificarse con POLLERR; contemplamos
+			// POLLHUP como caso defensivo. Cerramos y retiramos el fd, pero no el proceso.
+			if (revents & (POLLHUP | POLLERR))
 			{
-				failCgi(clientFd, INTERNAL_SERVER_ERROR);
+				cgi->closeStdin();
+				removePollFd(fd);
 				return;
 			}
+			if (revents & POLLOUT)
+			{
+				if (cgi->writeToStdin() == CgiHandler::STDIN_WRITE_FAILED)
+					throw HTTPException(INTERNAL_SERVER_ERROR, false);
+			}
+			if (cgi->getStdinFd() == -1) // El body ya se ha enviado entero (o no habia body).
+				removePollFd(fd);
+			return;
 		}
-		if (cgi->getStdinFd() == -1) // El body ya se ha enviado entero (o no habia body).
+
+		if (revents & (POLLIN | POLLHUP)) //El POLLHUP se puede dar si el CGI ha terminado de escribir la salida y ha cerrado el pipe, pero aun no ha terminado el proceso. Por eso, como puede haber salida pendiente de leer, no podemos asumir que el CGI ha terminado y debemos seguir leyendo hasta que nos devuelva 0 bytes (EOF).
+			cgi->readFromStdout();
+
+		if (cgi->getStdoutFd() == -1) // Salida completa (EOF o Content-Length alcanzado): dejamos de vigilar el pipe.
 			removePollFd(fd);
-		return;
+
+		if (cgi->isComplete()) // Respondemos ya, aunque el proceso hijo siga vivo.
+		{
+			finishCgi(clientFd); // Puede lanzar HTTPException (salida vacia o Status invalido).
+			return;
+		}
+
+		if (revents & POLLERR)
+			throw HTTPException(INTERNAL_SERVER_ERROR, false);
 	}
-
-	if (revents & (POLLIN | POLLHUP)) //El POLLHUP se puede dar si el CGI ha terminado de escribir la salida y ha cerrado el pipe, pero aun no ha terminado el proceso. Por eso, como puede haber salida pendiente de leer, no podemos asumir que el CGI ha terminado y debemos seguir leyendo hasta que nos devuelva 0 bytes (EOF).
-		cgi->readFromStdout();
-
-	if (cgi->getStdoutFd() == -1) // Salida completa (EOF o Content-Length alcanzado): dejamos de vigilar el pipe.
-		removePollFd(fd);
-
-	if (cgi->isComplete()) // Respondemos ya, aunque el proceso hijo siga vivo.
+	catch (const HTTPException &e)
 	{
-		finishCgi(clientFd);
-		return;
+		failCgi(clientFd, e);
 	}
-
-	if (revents & POLLERR)
-		failCgi(clientFd, INTERNAL_SERVER_ERROR);
-
 }
 
 /**
  * Construye la respuesta HTTP a partir de la salida cruda del CGI y la deja
  * lista para enviarse al cliente. El handler pasa a _cgiReapers: el hijo puede
  * seguir vivo y hacer delete aqui bloquearia el loop esperandolo.
+ *
+ * @throws HTTPException si la salida esta vacia o no es valida. Se lanza antes
+ *         de desvincular el handler, para que failCgi() lo limpie.
  */
 void Server::finishCgi(int clientFd)
 {
@@ -1497,12 +1507,9 @@ void Server::finishCgi(int clientFd)
 		cgi->closeStdin();
 	}
 
-	bool emptyOutput = cgi->getRawOutput().empty(); // Sin salida lo mas probable es que execve fallara (script inexistente, interprete no encontrado...).
-	HTTPResponse response;
-	if (emptyOutput)
-		response = createDefaultErrorPage(INTERNAL_SERVER_ERROR);
-	else
-		response = buildCgiResponse(*cgi);
+	if (cgi->getRawOutput().empty()) // Sin salida lo mas probable es que execve fallara (script inexistente, interprete no encontrado...).
+		throw HTTPException(INTERNAL_SERVER_ERROR, false);
+	HTTPResponse response = buildCgiResponse(*cgi);
 
 	_cgiHandlers.erase(it);
 	_cgiReapers.push_back(cgi);
@@ -1517,17 +1524,32 @@ void Server::finishCgi(int clientFd)
 
 /**
  * Responde al cliente con un error y descarta el CGI en curso.
+ * cleanupCgi() es idempotente: si el handler ya no esta en _cgiHandlers no hace nada.
  */
-void Server::failCgi(int clientFd, HTTPStatus status)
+void Server::failCgi(int clientFd, const HTTPException &e)
 {
 	cleanupCgi(clientFd);
+	sendCgiError(clientFd, e);
+}
 
+/**
+ * Prepara la respuesta de error de un CGI para el cliente, respetando las
+ * error_page del servidor virtual guardado al lanzar el CGI.
+ * El HTTPException no se lanza: solo describe el error (codigo, cierre de
+ * conexion y cabeceras extra) para reutilizar createErrorResponse().
+ */
+void Server::sendCgiError(int clientFd, const HTTPException &e)
+{
 	std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
 	if (clientIt == _clients.end())
-		return;
+		return; // El cliente se ha desconectado mientras corria el CGI.
+	Client &client = clientIt->second;
 	int fileFd = -1;
-	HTTPResponse response = createDefaultErrorPage(status);
-	prepareResponseForSending(clientIt->second, response, fileFd, 0);
+	size_t fileSize = 0;
+	HTTPResponse response = createErrorResponse(e, client.getConfig(), fileFd, fileSize);
+	prepareResponseForSending(client, response, fileFd, fileSize);
+	if (e.getCloseConnection())
+		client.setKeepAlive(false);
 	setPollEvent(clientFd, POLLOUT);
 }
 
@@ -1576,14 +1598,7 @@ void Server::checkCgiTimeouts()
 		_cgiReapers.push_back(cgi); // El 504 se envia ahora; la recogida del hijo sigue en segundo plano.
 		_cgiHandlers.erase(current);
 
-		std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
-		if (clientIt != _clients.end())
-		{
-			int fileFd = -1;
-			HTTPResponse response = createDefaultErrorPage(GATEWAY_TIMEOUT);
-			prepareResponseForSending(clientIt->second, response, fileFd, 0);
-			setPollEvent(clientFd, POLLOUT);
-		}
+		sendCgiError(clientFd, HTTPException(GATEWAY_TIMEOUT, false)); //GATEWAY_TIMEOUT significa que el CGI ha tardado demasiado en responder y se ha agotado el tiempo de espera. Se envia un error 504 al cliente.
 	}
 }
 
@@ -1653,7 +1668,7 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 	}
 
 	if (invalidStatus)
-		return createDefaultErrorPage(INTERNAL_SERVER_ERROR);
+		throw HTTPException(INTERNAL_SERVER_ERROR, false); // Se captura en handleCgiEvent() y se responde con error_page.
 
 	response.setStatusCode(status);
 	response.setStatusMessage(getStatusMessage(status));

@@ -59,7 +59,8 @@ private:
 	CgiHandler *getCgiByFd(int fd, int &clientFd, bool &isStdin);
 	void handleCgiEvent(int fd, short revents, int clientFd, bool isStdin);
 	void finishCgi(int clientFd);
-	void failCgi(int clientFd, HTTPStatus status);
+	void failCgi(int clientFd, const HTTPException &e);
+	void sendCgiError(int clientFd, const HTTPException &e);
 	void cleanupCgi(int clientFd);
 	void checkCgiTimeouts();
 	void checkCgiProcesses();

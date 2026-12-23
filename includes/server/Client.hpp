@@ -33,6 +33,7 @@ private:
 	int _fileFd; // Descriptor del archivo que se está enviando al cliente, si es que se está enviando un archivo.
 	size_t _fileBytesRemaining; // Cantidad de bytes restantes por enviar del archivo que se está enviando al cliente, si es que se está enviando un archivo.
 	HTTPRequest _request;
+	const Config *_config; // Config del servidor virtual de la petición en curso. Se guarda al lanzar un CGI para poder aplicar error_page cuando el CGI falla (ya fuera de processNextRequest).
 
 	Client &operator=(const Client &other);
 
@@ -63,8 +64,11 @@ public:
 	HTTPRequest &getRequest();
 	const HTTPRequest &getRequest() const;
 
+	const Config *getConfig() const;
+
 	// Setters / acciones
 	void setKeepAlive(bool keepAlive);
+	void setConfig(const Config *config);
 	void setLastActivity(time_t lastActivity);
 
 	void addBytesSent(size_t bytes);
