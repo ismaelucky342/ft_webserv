@@ -9,11 +9,15 @@
 #include <sstream>
 #include <cctype>
 #include <cstdlib>
+#include <cstdio> // std::remove(): borrar el nombre del fichero temporal.
+#include <ctime>
 
 CgiHandler::CgiHandler()
 	: _state(NOT_STARTED), _pid(-1), _stdinFd(-1), _stdoutFd(-1), _bodyBytesSent(0),
-	  _headerSearchPos(0), _headersParsed(false), _hasContentLength(false),
-	  _expectedOutputSize(0), _startTime(0)
+	  _headerSearchPos(0), _headersParsed(false), _headerless(false), _headerEnd(0),
+	  _bodyStart(0), _hasContentLength(false), _expectedBodySize(0), _bodySize(0),
+	  _bodyWriteFd(-1), _bodyReadFd(-1), _bodyInFile(false), _outputError(OUTPUT_OK),
+	  _startTime(0)
 {
 }
 
@@ -199,6 +203,8 @@ CgiHandler::StdinWriteResult CgiHandler::writeToStdin()
  * La salida esta completa con EOF o, si el script mando Content-Length, al
  * recibir esos bytes. En ambos casos cierro stdout y paso a DONE, aunque el
  * proceso siga vivo: recogerlo es un asunto aparte (ver checkTermination).
+ * Si no se puede guardar la salida, cierro stdout sin pasar a DONE y dejo el
+ * motivo en getOutputError(): el server responde el error y termina el CGI.
  */
 void CgiHandler::readFromStdout()
 {
@@ -210,57 +216,230 @@ void CgiHandler::readFromStdout()
 
 	if (n < 0)
 		return; // Nada listo todavia, reintento en el siguiente POLLIN.
-	if (n > 0)
+	if (n == 0)
 	{
-		_rawOutput.append(buffer, static_cast<size_t>(n));
-		if (!hasFullContentLength())
-			return;
+		completeOutput(); // EOF: el script ha cerrado su stdout.
+		return;
 	}
-	closeStdout();
-	_state = DONE;
+	if (!storeOutput(buffer, static_cast<size_t>(n)))
+		return; // Error al guardar: el motivo queda en _outputError.
+	if (_hasContentLength && _bodySize == _expectedBodySize)
+		completeOutput(); // Ya tengo todo el body que anuncio el CGI.
 }
 
 /**
- * Compruebo si ya tengo las cabeceras y todos los bytes de body que anuncio
- * el CGI. Las cabeceras pueden llegar partidas en varias lecturas, y las
- * analizo una sola vez. Sin un Content-Length valido devuelvo siempre false:
- * entonces el final lo marca EOF. Si el script escribe de mas, lo descarto.
+ * Guardo un bloque leido del CGI. Mientras no acaben las cabeceras todo va a
+ * _rawOutput. Despues, el body sigue en memoria hasta MEMORY_BODY_LIMIT y a
+ * partir de ahi va a un fichero temporal. Si el CGI mando Content-Length,
+ * descarto lo que escriba de mas.
+ *
+ * @return false si hay que abortar (el motivo queda en _outputError).
  */
-bool CgiHandler::hasFullContentLength()
+bool CgiHandler::storeOutput(const char *data, size_t len)
 {
 	if (!_headersParsed)
 	{
-		size_t headerEnd;
-		size_t separatorLen;
-		if (!findHeaderEnd(_rawOutput, _headerSearchPos, headerEnd, separatorLen))
+		_rawOutput.append(data, len);
+		if (!locateHeaders())
+			return true; // Las cabeceras todavia no han terminado.
+		if (_hasContentLength && _expectedBodySize > MAX_BODY_SIZE)
+			return failOutput(OUTPUT_TOO_LARGE); // No hace falta esperar a recibirlo.
+		// Lo que llego junto a las cabeceras ya es body y esta en _rawOutput.
+		_bodySize = _rawOutput.size() - _bodyStart;
+		if (_hasContentLength && _bodySize > _expectedBodySize)
+		{
+			_rawOutput.resize(_bodyStart + _expectedBodySize);
+			_bodySize = _expectedBodySize;
+		}
+	}
+	else
+	{
+		if (_hasContentLength && len > _expectedBodySize - _bodySize) // Si lo que voy a guardar supera lo que el CGI anuncio en Content-Length, lo recorto. Esto evita que un CGI malicioso haga crecer indefinidamente la memoria del servidor.
+			len = _expectedBodySize - _bodySize; // modifico len para que solo se copie la cantidad de bytes que faltan para completar el body anunciado por Content-Length.
+		if (_bodyInFile) // SI ya se esta guardando el body en el file temporal, lo añado ahi directamente. Si falla, el motivo queda en _outputError.
+			return writeBodyToFile(data, len);
+		_rawOutput.append(data, len); // Si aun no se ha superado MEMORY_BODY_LIMIT, lo guardo en memoria. Si falla, el motivo queda en _outputError.
+		_bodySize += len;
+	}
+	if (!_bodyInFile && _bodySize > MEMORY_BODY_LIMIT) // Si el body supera MEMORY_BODY_LIMIT, lo paso a un fichero temporal y libero la memoria. En _rawOutput solo quedan las cabeceras.
+		return spillBodyToFile();
+	return true;
+}
+
+/**
+ * Busco el final de las cabeceras en _rawOutput. Pueden llegar partidas en
+ * varias lecturas, asi que sigo desde donde lo deje. Al encontrarlo, anoto
+ * donde empieza el body y si el CGI mando un Content-Length valido.
+ *
+ * Si se acumulan mas de MAX_HEADER_SIZE bytes sin linea en blanco, considero
+ * que el script no manda cabeceras y todo es body (igual que hace
+ * splitOutput() al llegar a EOF). Asi las cabeceras nunca crecen sin limite.
+ *
+ * @return true si ya se donde empieza el body.
+ */
+bool CgiHandler::locateHeaders()
+{
+	size_t separatorLen;
+	if (!findHeaderEnd(_rawOutput, _headerSearchPos, _headerEnd, separatorLen))
+	{
+		if (_rawOutput.size() <= MAX_HEADER_SIZE) 
 		{
 			// El separador puede quedar partido entre dos lecturas: la proxima
 			// busqueda empieza 3 bytes antes del final ("\r\n\r" + "\n").
 			_headerSearchPos = _rawOutput.size() > 3 ? _rawOutput.size() - 3 : 0;
 			return false;
 		}
-		_headersParsed = true;
+		// Si todavia no hay separador y ya es mayor que MAX_HEADER_SIZE, considero que no hay cabeceras y todo es body. Esto evita que un CGI malicioso haga crecer indefinidamente la memoria del servidor.
+		_headersParsed = true; 
+		_headerless = true; // Todo es body
+		_headerEnd = 0;
+		_bodyStart = 0;
+		return true;
+	}
+	_headersParsed = true;
+	_bodyStart = _headerEnd + separatorLen;
 
-		size_t bodyStart = headerEnd + separatorLen;
-		std::map<std::string, std::string> headers;
-		parseHeaders(_rawOutput.substr(0, headerEnd), headers);
-		for (std::map<std::string, std::string>::const_iterator it = headers.begin();
-			 it != headers.end(); ++it)
+	std::map<std::string, std::string> headers;
+	parseHeaders(_rawOutput.substr(0, _headerEnd), headers);
+	for (std::map<std::string, std::string>::const_iterator it = headers.begin();
+		 it != headers.end(); ++it)
+	{
+		size_t length = 0;
+		if (stringUtils::toLowerString(it->first) == "content-length"
+			&& stringUtils::parseSizeT(stringUtils::trim(it->second), length))
 		{
-			size_t length = 0;
-			if (stringUtils::toLowerString(it->first) == "content-length"
-				&& stringUtils::parseSizeT(stringUtils::trim(it->second), length)
-				&& length <= static_cast<size_t>(-1) - bodyStart) // La suma de abajo no debe desbordar.
-			{
-				_hasContentLength = true;
-				_expectedOutputSize = bodyStart + length;
-			}
+			_hasContentLength = true;
+			_expectedBodySize = length;
 		}
 	}
-	if (!_hasContentLength || _rawOutput.size() < _expectedOutputSize)
-		return false;
-	_rawOutput.resize(_expectedOutputSize);
 	return true;
+}
+
+/**
+ * El body ha superado MEMORY_BODY_LIMIT: lo paso a un fichero temporal y
+ * libero la memoria. En _rawOutput solo quedan las cabeceras.
+ */
+bool CgiHandler::spillBodyToFile()
+{
+	if (!openBodyFile())
+		return failOutput(OUTPUT_STORAGE_FAILED);
+	bool written = writeAll(_bodyWriteFd, _rawOutput.data() + _bodyStart, _bodySize);
+	std::string(_rawOutput, 0, _bodyStart).swap(_rawOutput); // swap: clear()/resize() no liberan la memoria en C++98. Lo que hago es crear una nueva string que solo tiene lascabeceras y hacer un swap con la vieja, que se destruye y libera la memoria. En C++11 y posteriores clear() libera la memoria, pero como el subject exige C++98, uso este truco.
+	if (!written)
+		return failOutput(OUTPUT_STORAGE_FAILED);
+	return true;
+}
+
+/**
+ * Anado un bloque de body al fichero temporal, respetando MAX_BODY_SIZE.
+ * Los ficheros regulares no necesitan pasar por poll() (lo permite el subject).
+ */
+bool CgiHandler::writeBodyToFile(const char *data, size_t len)
+{
+	if (len > MAX_BODY_SIZE - _bodySize)
+		return failOutput(OUTPUT_TOO_LARGE);
+	if (!writeAll(_bodyWriteFd, data, len))
+		return failOutput(OUTPUT_STORAGE_FAILED);
+	_bodySize += len;
+	return true;
+}
+
+/**
+ * Creo el fichero temporal y lo abro dos veces: una para escribir y otra para
+ * leer. Son dos descripciones independientes, asi que la de lectura queda al
+ * principio del fichero sin necesitar lseek() (no esta permitido).
+ * Borro el nombre en seguida: el contenido sigue accesible mientras haya fds
+ * abiertos y el sistema lo libera al cerrar el ultimo, pase lo que pase con
+ * el CGI o el cliente. Uso std::remove() porque unlink() no esta permitido.
+ */
+bool CgiHandler::openBodyFile()
+{
+	static unsigned long counter = 0;
+
+	for (int attempt = 0; attempt < 100; ++attempt)
+	{
+		std::ostringstream name;
+		name << "/tmp/webserv_cgi_" << time(NULL) << "_" << counter++;
+		std::string path = name.str();
+
+		int writeFd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600); // O_EXCL: nunca reutilizo un fichero existente.
+		if (writeFd == -1)
+			continue; // Probablemente ya existe ese nombre: pruebo con el siguiente.
+		int readFd = open(path.c_str(), O_RDONLY);
+		std::remove(path.c_str()); // Borro el nombre en cuanto lo abro: el contenido sigue accesible mientras haya fds abiertos y el sistema lo libera al cerrar el ultimo, pase lo que pase con el CGI o el cliente. Esto se da en sistemas POSIX, no en Windows.
+		if (readFd == -1
+			|| fcntl(writeFd, F_SETFD, FD_CLOEXEC) == -1
+			|| fcntl(readFd, F_SETFD, FD_CLOEXEC) == -1) // Que no lo hereden otros CGI.
+		{
+			close(writeFd);
+			if (readFd != -1)
+				close(readFd);
+			return false;
+		}
+		_bodyWriteFd = writeFd;
+		_bodyReadFd = readFd;
+		_bodyInFile = true;
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Escribo todo el bloque en un fichero regular. write() puede escribir menos
+ * de lo pedido; si no avanza, lo trato como error (disco lleno, etc.).
+ */
+bool CgiHandler::writeAll(int fd, const char *data, size_t len)
+{
+	while (len > 0)
+	{
+		ssize_t n = write(fd, data, len);
+		if (n <= 0)
+			return false;
+		data += n;
+		len -= static_cast<size_t>(n);
+	}
+	return true;
+}
+
+void CgiHandler::closeBodyFiles()
+{
+	if (_bodyWriteFd != -1)
+	{
+		close(_bodyWriteFd);
+		_bodyWriteFd = -1;
+	}
+	if (_bodyReadFd != -1)
+	{
+		close(_bodyReadFd);
+		_bodyReadFd = -1;
+	}
+}
+
+/**
+ * Salida completa: dejo de leer y cierro el extremo de escritura del fichero
+ * temporal (el de lectura sigue abierto para el server).
+ */
+void CgiHandler::completeOutput()
+{
+	closeStdout();
+	if (_bodyWriteFd != -1)
+	{
+		close(_bodyWriteFd);
+		_bodyWriteFd = -1;
+	}
+	_state = DONE;
+}
+
+/**
+ * Error al guardar la salida: dejo de leer y libero el fichero temporal.
+ * No paso a DONE: el server ve el error, responde y termina el CGI.
+ */
+bool CgiHandler::failOutput(OutputError error)
+{
+	_outputError = error;
+	closeStdout();
+	closeBodyFiles();
+	return false;
 }
 
 bool CgiHandler::isComplete() const
@@ -291,6 +470,55 @@ const std::string &CgiHandler::getRawOutput() const
 	return _rawOutput;
 }
 
+CgiHandler::OutputError CgiHandler::getOutputError() const
+{
+	return _outputError;
+}
+
+bool CgiHandler::hasOutput() const
+{
+	return !_rawOutput.empty() || _bodySize > 0; //_rawOutput solo queda vacia si el CGI no mando cabeceras (_bodyStart == 0) y el body se paso a fichero temporal; en ese caso solo _bodySize indica que hubo salida.
+}
+
+/**
+ * Separo la salida guardada en cabeceras y body (en memoria). Uso lo que ya
+ * se de la lectura (fin de cabeceras, si no las hay...) en lugar de volver a
+ * buscar el separador en toda la salida.
+ */
+void CgiHandler::getOutput(std::map<std::string, std::string> &headers, std::string &body) const
+{
+	headers.clear();
+	body.clear();
+	if (!_headersParsed) // EOF sin linea en blanco: no hay cabeceras, todo es body (como splitOutput()).
+	{
+		body = _rawOutput;
+		return;
+	}
+	if (!_headerless)
+		parseHeaders(_rawOutput.substr(0, _headerEnd), headers);
+	if (!_bodyInFile)
+		body = _rawOutput.substr(_bodyStart);
+}
+
+bool CgiHandler::hasBodyFile() const
+{
+	return _bodyInFile;
+}
+
+size_t CgiHandler::getBodySize() const
+{
+	if (!_headersParsed) // Si no tiene cabeceras, todo es body al llegar a EOF).
+		return _rawOutput.size();
+	return _bodySize; // Si tiene cabeceras, el body puede estar en memoria o en fichero.
+}
+
+int CgiHandler::releaseBodyFd()
+{
+	int fd = _bodyReadFd;
+	_bodyReadFd = -1;
+	return fd;
+}
+
 /**
  * Mata el CGI sin esperarlo; el server conserva el handler hasta recogerlo.
  * La comprobacion de estado evita mandar la señal mas de una vez.
@@ -305,6 +533,7 @@ void CgiHandler::requestTermination()
 		kill(_pid, SIGKILL);
 	closeStdin();
 	closeStdout();
+	closeBodyFiles();
 }
 
 /**
@@ -335,6 +564,7 @@ void CgiHandler::terminate()
 	}
 	closeStdin();
 	closeStdout();
+	closeBodyFiles();
 }
 
 void CgiHandler::closeStdin()
@@ -344,6 +574,7 @@ void CgiHandler::closeStdin()
 		close(_stdinFd);
 		_stdinFd = -1;
 	}
+	std::string().swap(_pendingBody); // Ya no se enviara: libero su memoria (clear() no lo garantiza en C++98).
 }
 
 void CgiHandler::closeStdout()

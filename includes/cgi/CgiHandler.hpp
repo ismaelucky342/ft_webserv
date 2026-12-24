@@ -48,6 +48,15 @@ public:
 		STDIN_WRITE_FAILED
 	};
 
+	// Error al guardar la salida del CGI. Lo consulta el server tras
+	// readFromStdout() para decidir la respuesta HTTP (este modulo no conoce HTTP).
+	enum OutputError
+	{
+		OUTPUT_OK,
+		OUTPUT_TOO_LARGE,	   // el body supera MAX_BODY_SIZE
+		OUTPUT_STORAGE_FAILED // no se ha podido crear o escribir el fichero temporal
+	};
+
 	// Guardo aqui lo minimo que necesito para lanzar un CGI, desacoplado
 	// de HTTPRequest/Config. Cuando conecte esto con el resto del server,
 	// simplemente relleno esta struct a partir de esas clases reales.
@@ -101,9 +110,36 @@ public:
 
 	State getState() const;
 
-	// Salida cruda del script (headers CGI + body), lista para separar
-	// con splitOutput() una vez isComplete() sea true.
+	// Salida cruda del script que se guarda en memoria (headers CGI + body),
+	// lista para separar con splitOutput() una vez isComplete() sea true.
+	// Si el body se ha pasado a fichero, aqui solo quedan las cabeceras.
 	const std::string &getRawOutput() const;
+
+	// --- Salida del CGI (memoria o fichero temporal) ---
+	//
+	// Las cabeceras se guardan siempre en memoria. El body tambien, salvo que
+	// supere MEMORY_BODY_LIMIT: entonces se pasa a un fichero temporal ya
+	// borrado del disco (solo existe mientras haya fds abiertos), y el server
+	// lo envia al cliente con el mismo mecanismo que los ficheros estaticos.
+
+	OutputError getOutputError() const;
+
+	// true si el CGI ha escrito algo (cabeceras o body).
+	bool hasOutput() const;
+
+	// Cabeceras CGI ya separadas y body en memoria. Si el body esta en
+	// fichero, body queda vacio. Si el script no mando cabeceras, todo es body.
+	void getOutput(std::map<std::string, std::string> &headers, std::string &body) const;
+
+	// true si el body se ha guardado en un fichero temporal.
+	bool hasBodyFile() const;
+
+	// Tamano del body (en memoria o en fichero), ya recortado al Content-Length del CGI.
+	size_t getBodySize() const;
+
+	// Cedo el fd de lectura del fichero temporal (posicionado al principio del
+	// body). Desde ese momento lo cierra quien lo recibe, no este handler.
+	int releaseBodyFd();
 
 	// Mato al hijo sin esperarlo y cierro sus pipes.
 	void requestTermination();
@@ -137,12 +173,26 @@ private:
 	std::string _rawOutput;
 
 	size_t _headerSearchPos;	// desde donde seguir buscando el final de las cabeceras
-	bool _headersParsed;		// ya he visto el final de las cabeceras
+	bool _headersParsed;		// ya se donde acaban las cabeceras (o que no hay)
+	bool _headerless;			// el script no ha mandado cabeceras: todo es body
+	size_t _headerEnd;			// fin del bloque de cabeceras en _rawOutput
+	size_t _bodyStart;			// inicio del body en _rawOutput (tras el separador)
 	bool _hasContentLength;		// el CGI ha mandado un Content-Length valido
-	size_t _expectedOutputSize; // cabeceras + separador + Content-Length
+	size_t _expectedBodySize;	// valor de ese Content-Length
+
+	size_t _bodySize;			// bytes de body guardados (memoria o fichero)
+	int _bodyWriteFd;			// fichero temporal: extremo con el que escribo
+	int _bodyReadFd;			// fichero temporal: extremo que leera el server
+	bool _bodyInFile;			// el body se ha pasado a fichero temporal
+	OutputError _outputError;
 
 	time_t _startTime;
 	static const int TIMEOUT_SECONDS = 10;
+
+	// Limites de la salida del CGI (ver getOutput()).
+	static const size_t MAX_HEADER_SIZE = 16 * 1024;			// sin separador antes de esto: no hay cabeceras
+	static const size_t MEMORY_BODY_LIMIT = 1024 * 1024;		// a partir de aqui el body va a fichero
+	static const size_t MAX_BODY_SIZE = 1024 * 1024 * 1024;	// tope total del body (1 GiB)
 
 	// --- Helpers de start(), separados para que cada uno se entienda solo ---
 
@@ -159,7 +209,17 @@ private:
 
 	void closeStdout();
 	bool reapChild(bool blocking = false);
-	bool hasFullContentLength();
+
+	// Guardado de la salida (llamadas desde readFromStdout()).
+	bool storeOutput(const char *data, size_t len);
+	bool locateHeaders();
+	bool spillBodyToFile();
+	bool writeBodyToFile(const char *data, size_t len);
+	bool openBodyFile();
+	void closeBodyFiles();
+	void completeOutput();
+	bool failOutput(OutputError error);
+	static bool writeAll(int fd, const char *data, size_t len);
 	static bool findHeaderEnd(const std::string &raw, size_t from, size_t &headerEnd,
 							  size_t &separatorLen);
 	static void parseHeaders(const std::string &headerBlock,

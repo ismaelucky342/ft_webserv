@@ -29,6 +29,7 @@ from suites_core import (
 from suites_cgi import (
     suite_bonus,
     suite_cgi_errors,
+    suite_cgi_large_output,
     suite_get_cgi,
     suite_post_cgi,
     suite_upload,
@@ -160,6 +161,7 @@ def main():
         suite_post_cgi(runner, env)
         suite_delete(runner, env)
         suite_cgi_errors(runner, env)
+        suite_cgi_large_output(runner, env)
         suite_bonus(runner, env)
         suite_upload(runner, env)
         suite_browser(runner, env)

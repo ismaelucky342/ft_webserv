@@ -263,6 +263,57 @@ echo "SHELL_CGI_OK"
         _write_file(cgi_dir / "cookie.py", cookie_script, executable=True)
         _write_file(cgi_dir / "relative_data.txt", "DATO_RELATIVO_CGI\n")
         _write_file(self.root_a / "cgi-sh" / "hello.sh", shell_script, executable=True)
+        self._create_big_cgi_scripts()
+
+    def _create_big_cgi_scripts(self):
+        """Scripts CGI con salidas grandes (punto 2.1) bajo site_a/cgi-big.
+
+        Por encima de 1 MiB webserv pasa el body del CGI a un fichero temporal
+        y lo envía desde ahí; estos scripts prueban los dos lados del límite.
+        """
+        big_dir = self.root_a / "cgi-big"
+
+        # N bytes (N en la query) de un patrón binario fijo, sin Content-Length.
+        # El tester genera el mismo patrón para comparar byte a byte.
+        big_output = '''#!/usr/bin/env python3
+import os
+size = int(os.environ.get("QUERY_STRING", "0") or 0)
+os.write(1, b"Content-Type: application/octet-stream\\r\\n\\r\\n")
+chunk = bytes(range(256)) * 256
+while size > 0:
+    size -= os.write(1, chunk[:min(size, len(chunk))])
+'''
+        # Content-Length de 3 MiB, escribe de más y sigue vivo sin cerrar stdout:
+        # la respuesta debe llegar ya (modo fichero) y sin los bytes sobrantes.
+        big_length = '''#!/usr/bin/env python3
+import sys
+import time
+size = 3 * 1024 * 1024
+out = sys.stdout.buffer
+out.write(b"Content-Type: application/octet-stream\\r\\n")
+out.write(b"Content-Length: %d\\r\\n\\r\\n" % size)
+out.write(b"A" * size + b"SOBRA" * 1000)
+out.flush()
+time.sleep(5)
+'''
+        # Más de 16 KiB sin línea en blanco: no hay cabeceras, todo es body.
+        headerless = '''#!/usr/bin/env python3
+import sys
+sys.stdout.write("x" * 100000)
+'''
+        # Anuncia un body mayor que el tope (1 GiB): webserv debe responder 502
+        # en cuanto lee las cabeceras, sin esperar al body.
+        huge_length = '''#!/usr/bin/env python3
+import sys
+import time
+sys.stdout.write("Content-Type: text/plain\\r\\nContent-Length: 2000000000\\r\\n\\r\\nhola")
+sys.stdout.flush()
+time.sleep(5)
+'''
+        _write_file(big_dir / "big_output.py", big_output, executable=True)
+        _write_file(big_dir / "big_length.py", big_length, executable=True)
+        _write_file(big_dir / "headerless.py", headerless, executable=True)
+        _write_file(big_dir / "huge_length.py", huge_length, executable=True)
 
     def _copy_cgi_tester(self):
         """Copia el cgi_tester del repositorio y le da permiso de ejecución."""
@@ -328,6 +379,12 @@ echo "SHELL_CGI_OK"
 \tlocation /cgi-bin {{
 \t\troot {self.root_a};
 \t\tallowed_methods GET POST;
+\t\tcgi .py {self.python};
+\t}}
+
+\tlocation /cgi-big {{
+\t\troot {self.root_a};
+\t\tallowed_methods GET POST HEAD;
 \t\tcgi .py {self.python};
 \t}}
 

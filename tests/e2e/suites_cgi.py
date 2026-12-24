@@ -1,10 +1,14 @@
-"""Suites de CGI: GET CGI, POST CGI, errores/timeout y subida."""
+"""Suites de CGI: GET CGI, POST CGI, errores/timeout, salidas grandes y subida."""
 
+import glob
 import os
+import socket
+import threading
 import time
 
 import colors
 from common import Fail, call, require, require_2xx, require_contains, require_status, snippet
+from http_client import raw_sequence
 
 
 def suite_get_cgi(runner, env):
@@ -363,3 +367,208 @@ def suite_upload(runner, env):
     runner.check("recuperar el fichero subido con GET", test_download)
 
 
+
+
+def _pattern_bytes(size):
+    """Mismo patrón binario que genera cgi-big/big_output.py."""
+    chunk = bytes(range(256)) * 256
+    return (chunk * (size // len(chunk) + 1))[:size]
+
+
+def _count_fds(pid):
+    """Número de descriptores abiertos por un proceso (None si no hay /proc)."""
+    try:
+        return len(os.listdir(f"/proc/{pid}/fd"))
+    except OSError:
+        return None
+
+
+def _read_rss_kb(pid):
+    """Memoria residente (VmRSS, en kB) de un proceso (None si no hay /proc)."""
+    try:
+        with open(f"/proc/{pid}/status", "r", encoding="utf-8") as status_file:
+            for line in status_file:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def suite_cgi_large_output(runner, env):
+    """Salidas CGI grandes (punto 2.1): memoria hasta 1 MiB, fichero temporal después.
+
+    No se prueba la salida infinita (tope de 1 GiB): ocuparía 1 GiB en /tmp,
+    que puede ser RAM (tmpfs) o no caber en las máquinas del campus.
+    """
+    runner.start_section("PRUEBA CGI SALIDA GRANDE", colors.MAGENTA)
+    host, port = "127.0.0.1", env.port_a
+    one_mib = 1024 * 1024
+
+    def get_big(size, timeout=20.0):
+        response = call(env, "a", "GET", f"/cgi-big/big_output.py?{size}", timeout=timeout)
+        require_status(response, 200)
+        require(response.header("content-length") == str(size),
+                f"Content-Length {response.header('content-length')!r}; se esperaba {size}")
+        require(response.body == _pattern_bytes(size),
+                f"el body de {size} bytes no coincide byte a byte "
+                f"(recibidos {len(response.body)} bytes)")
+        return response
+
+    def test_memory_file_limit():
+        get_big(one_mib)
+        get_big(one_mib + 1)
+        return "1 MiB (memoria) y 1 MiB + 1 byte (fichero temporal) llegan idénticos"
+
+    def test_big_file_output():
+        size = 20 * one_mib
+        get_big(size, timeout=30.0)
+        return f"salida de {size // one_mib} MiB servida desde fichero temporal, idéntica"
+
+    def test_content_length_file():
+        size = 3 * one_mib
+        start = time.time()
+        response = call(env, "a", "GET", "/cgi-big/big_length.py", timeout=20.0)
+        elapsed = time.time() - start
+        require_status(response, 200)
+        require(elapsed < 2.0,
+                f"tardó {elapsed:.1f}s: webserv esperó a que el CGI terminara")
+        require(response.header("content-length") == str(size),
+                f"Content-Length {response.header('content-length')!r}; se esperaba {size}")
+        require(response.body == b"A" * size,
+                f"body de {len(response.body)} bytes; incluye bytes sobrantes o le faltan")
+        return "Content-Length de 3 MiB en fichero: responde sin esperar EOF y recorta lo sobrante"
+
+    def test_headerless():
+        response = call(env, "a", "GET", "/cgi-big/headerless.py", timeout=10.0)
+        require_status(response, 200)
+        require(response.body == b"x" * 100000,
+                f"body de {len(response.body)} bytes; se esperaban 100000 'x'")
+        return "100 KB sin cabeceras (más de 16 KiB sin línea en blanco) se tratan como body"
+
+    def test_head_keep_alive():
+        size = 5 * one_mib
+        requests_raw = [
+            (f"HEAD /cgi-big/big_output.py?{size} HTTP/1.1\r\n"
+             f"Host: localhost\r\nConnection: keep-alive\r\n\r\n").encode(),
+            (f"GET /cgi-big/big_output.py?10 HTTP/1.1\r\n"
+             f"Host: localhost\r\nConnection: close\r\n\r\n").encode(),
+        ]
+        head, following = raw_sequence(host, port, requests_raw, ["HEAD", "GET"], timeout=15.0)
+        require_status(head, 200)
+        require(head.header("content-length") == str(size),
+                f"HEAD: Content-Length {head.header('content-length')!r}; se esperaba {size}")
+        require_status(following, 200)
+        require(following.body == _pattern_bytes(10),
+                f"la petición tras HEAD recibió {snippet(following.body)!r}: "
+                f"el HEAD envió body o rompió el keep-alive")
+        return "HEAD de 5 MiB: Content-Length correcto, sin body y la conexión sigue sirviendo"
+
+    def test_huge_content_length():
+        start = time.time()
+        response = call(env, "a", "GET", "/cgi-big/huge_length.py", timeout=10.0)
+        elapsed = time.time() - start
+        require_status(response, 502)
+        require(elapsed < 2.0, f"tardó {elapsed:.1f}s; el 502 debe llegar al leer las cabeceras")
+        return f"Content-Length anunciado > 1 GiB devuelve 502 en {elapsed:.2f}s"
+
+    def test_pipelining_behind_cgi():
+        requests_raw = [
+            b"GET /cgi-big/big_length.py HTTP/1.1\r\nHost: localhost\r\n"
+            b"Connection: keep-alive\r\n\r\n",
+            b"GET /cgi-bin/hello.py?pipe=1 HTTP/1.1\r\nHost: localhost\r\n"
+            b"Connection: close\r\n\r\n",
+        ]
+        first, second = raw_sequence(host, port, requests_raw, ["GET", "GET"], timeout=15.0)
+        require_status(first, 200)
+        require(first.body == b"A" * (3 * one_mib),
+                f"primera respuesta de {len(first.body)} bytes; se esperaban 3 MiB")
+        require_status(second, 200)
+        require_contains(second, "QUERY_STRING=pipe=1")
+        return "petición encadenada tras un CGI grande: se responden las dos y en orden"
+
+    def test_parallel_bounded_memory():
+        size = 5 * one_mib
+        clients = 10
+        pid = env.server_pid
+        before = _read_rss_kb(pid) if pid else None
+        peak = [before or 0]
+        done = threading.Event()
+
+        def sample_rss():
+            while not done.is_set():
+                rss = _read_rss_kb(pid)
+                if rss is not None and rss > peak[0]:
+                    peak[0] = rss
+                time.sleep(0.005)
+
+        errors = []
+
+        def download():
+            try:
+                get_big(size, timeout=60.0)
+            except Exception as exc:  # se agregan y se informan abajo
+                errors.append(str(exc))
+
+        sampler = threading.Thread(target=sample_rss)
+        if before is not None:
+            sampler.start()
+        workers = [threading.Thread(target=download) for _ in range(clients)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        done.set()
+        if before is not None:
+            sampler.join()
+        require(not errors, f"{len(errors)}/{clients} descargas fallaron: {errors[0] if errors else ''}")
+        if before is None:
+            return f"{clients} x 5 MiB en paralelo correctos (memoria omitida: sin /proc)"
+        growth_mb = (peak[0] - before) / 1024.0
+        require(growth_mb < 40,
+                f"la memoria de webserv creció {growth_mb:.1f} MB con {clients} x 5 MiB; "
+                f"el body grande debería ir a fichero temporal")
+        return f"{clients} x 5 MiB en paralelo correctos; pico de memoria +{growth_mb:.1f} MB"
+
+    def test_disconnect_mid_download():
+        pid = env.server_pid
+        before = _count_fds(pid) if pid else None
+        sock = socket.create_connection((host, port), timeout=10.0)
+        try:
+            sock.sendall(b"GET /cgi-big/big_output.py?20971520 HTTP/1.1\r\n"
+                         b"Host: localhost\r\nConnection: close\r\n\r\n")
+            received = 0
+            while received < one_mib:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                received += len(data)
+        finally:
+            sock.close()
+        require(received >= one_mib, f"solo se recibieron {received} bytes antes de cortar")
+
+        alive = call(env, "a", "GET", "/cgi-bin/hello.py?after_cut=1")
+        require_status(alive, 200)
+        if before is None:
+            return "el cliente corta a mitad y webserv sigue vivo (fds omitidos: sin /proc)"
+        deadline = time.time() + 8.0
+        now = _count_fds(pid)
+        while now is not None and now > before and time.time() < deadline:
+            time.sleep(0.1)
+            now = _count_fds(pid)
+        require(now is not None and now <= before,
+                f"webserv tiene {now} fds abiertos; antes del corte tenía {before} "
+                f"(fichero temporal o socket sin cerrar)")
+        leftovers = glob.glob("/tmp/webserv_cgi_*")
+        require(not leftovers, f"quedan ficheros temporales en /tmp: {leftovers[:3]}")
+        return "el cliente corta a mitad de 20 MiB: no quedan fds abiertos ni ficheros en /tmp"
+
+    runner.check("límite memoria/fichero: 1 MiB y 1 MiB + 1", test_memory_file_limit)
+    runner.check("salida de 20 MiB desde fichero temporal", test_big_file_output)
+    runner.check("Content-Length grande con el CGI aún vivo", test_content_length_file)
+    runner.check("salida grande sin cabeceras", test_headerless)
+    runner.check("HEAD sobre salida grande y keep-alive", test_head_keep_alive)
+    runner.check("Content-Length mayor que el tope devuelve 502", test_huge_content_length)
+    runner.check("pipelining detrás de un CGI grande", test_pipelining_behind_cgi)
+    runner.check("descargas grandes en paralelo con memoria acotada", test_parallel_bounded_memory)
+    runner.check("cliente que corta a mitad de la descarga", test_disconnect_mid_download)

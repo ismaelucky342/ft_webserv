@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/23 16:48:51 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/24 15:52:28 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -380,9 +380,9 @@ bool Server::readFromClient(int clientSocket)
 	DEBUG_OUT << "Request received: "; DEBUG_OUT.write(buffer, bytes); DEBUG_OUT << std::endl; //Linea para mostrar por pantalla la peticion y poder entenderla. IMP: luego podemos quitarla.
 	client.getRecvBuffer().append(buffer, bytes); //Añadimos lo que hemos leido al buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 
-	// Si este cliente tiene un CGI en curso, seguimos acumulando datos (para no
-	// dejarlos en el socket y evitar un busy loop con POLLIN) pero no procesamos
-	// otra peticion hasta que el CGI termine y su respuesta se haya enviado.
+	// Si este cliente tiene un CGI en curso no procesamos otra peticion hasta que
+	// el CGI termine y su respuesta se haya enviado. En la practica no llegamos
+	// aqui: tryStartCgi() deja de escuchar POLLIN en el socket mientras dura el CGI.
 	if (_cgiHandlers.find(clientSocket) == _cgiHandlers.end())
 		processNextRequest(clientSocket);
 	return true;
@@ -575,6 +575,11 @@ void Server::checkClientTimeouts()
 	std::map<int, Client>::iterator it = _clients.begin();
 	while (it != _clients.end())
 	{
+		if (_cgiHandlers.find(it->first) != _cgiHandlers.end()) // Con un CGI en curso manda el timeout del CGI (checkCgiTimeouts), no el del cliente. Es decir, si el cliente tiene un CGI en curso, no lo desconectamos por timeout de cliente, sino que lo desconectamos por timeout de CGI.
+		{
+			++it;
+			continue;
+		}
 		if (difftime(curretTime, it->second.getLastActivity()) >= CLIENT_TIMEOUT)
 		{
 			DEBUG_OUT << "Client timed out." << std::endl;
@@ -1322,6 +1327,11 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 
 	_cgiHandlers[client.getFd()] = cgi;
 	client.setConfig(config); // Lo guardamos para que los errores del CGI (fuera ya de processNextRequest) puedan usar error_page.
+	// Mientras corre el CGI no leemos mas del cliente: lo que envie se queda en el
+	// buffer del socket y TCP le frena (backpressure), sin que crezca recvBuffer.
+	// poll() sigue avisando de POLLHUP/POLLERR. Al terminar el CGI se pasa a POLLOUT
+	// para enviar la respuesta, y entonces se vuelve a POLLIN para leer la siguiente petición.
+	setPollEvent(client.getFd(), 0);
 	if (cgi->getStdinFd() != -1)
 		addPollFd(cgi->getStdinFd(), POLLOUT); // En GET no hay body y stdin ya se ha cerrado.
 	if (cgi->getStdoutFd() != -1)
@@ -1469,8 +1479,13 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 		if (revents & (POLLIN | POLLHUP)) //El POLLHUP se puede dar si el CGI ha terminado de escribir la salida y ha cerrado el pipe, pero aun no ha terminado el proceso. Por eso, como puede haber salida pendiente de leer, no podemos asumir que el CGI ha terminado y debemos seguir leyendo hasta que nos devuelva 0 bytes (EOF).
 			cgi->readFromStdout();
 
-		if (cgi->getStdoutFd() == -1) // Salida completa (EOF o Content-Length alcanzado): dejamos de vigilar el pipe.
+		if (cgi->getStdoutFd() == -1) // Salida completa (EOF o Content-Length alcanzado) o error al guardarla: dejamos de vigilar el pipe.
 			removePollFd(fd);
+
+		if (cgi->getOutputError() == CgiHandler::OUTPUT_TOO_LARGE) // El CGI devuelve mas de lo que aceptamos guardar.
+			throw HTTPException(BAD_GATEWAY, false);
+		if (cgi->getOutputError() == CgiHandler::OUTPUT_STORAGE_FAILED) // No se ha podido crear o escribir el fichero temporal.
+			throw HTTPException(INTERNAL_SERVER_ERROR, false);
 
 		if (cgi->isComplete()) // Respondemos ya, aunque el proceso hijo siga vivo.
 		{
@@ -1507,7 +1522,7 @@ void Server::finishCgi(int clientFd)
 		cgi->closeStdin();
 	}
 
-	if (cgi->getRawOutput().empty()) // Sin salida lo mas probable es que execve fallara (script inexistente, interprete no encontrado...).
+	if (!cgi->hasOutput()) // Sin salida lo mas probable es que execve fallara (script inexistente, interprete no encontrado...).
 		throw HTTPException(INTERNAL_SERVER_ERROR, false);
 	HTTPResponse response = buildCgiResponse(*cgi);
 
@@ -1516,9 +1531,18 @@ void Server::finishCgi(int clientFd)
 
 	std::map<int, Client>::iterator clientIt = _clients.find(clientFd);
 	if (clientIt == _clients.end())
-		return; // El cliente se ha desconectado mientras corria el CGI.
+		return; // No deberia ocurrir (disconnectClient() ya llama a cleanupCgi()). Si pasara, el fichero temporal lo cierra el destructor del handler al recogerlo. (preventivo)
+	// Body grande: se envia desde el fichero temporal, igual que un fichero estatico.
+	// El fd pasa al Client (lo cierra el); el handler ya no lo toca.
 	int fileFd = -1;
-	prepareResponseForSending(clientIt->second, response, fileFd, 0);
+	size_t fileSize = 0;
+	if (cgi->hasBodyFile())
+	{
+		fileFd = cgi->releaseBodyFd();
+		fileSize = cgi->getBodySize();
+	}
+	clientIt->second.setLastActivity(time(NULL)); // El timeout del cliente vuelve a contar desde aqui (mientras corria el CGI no se aplicaba).
+	prepareResponseForSending(clientIt->second, response, fileFd, fileSize);
 	setPollEvent(clientFd, POLLOUT);
 }
 
@@ -1547,6 +1571,7 @@ void Server::sendCgiError(int clientFd, const HTTPException &e)
 	int fileFd = -1;
 	size_t fileSize = 0;
 	HTTPResponse response = createErrorResponse(e, client.getConfig(), fileFd, fileSize);
+	client.setLastActivity(time(NULL)); // El timeout del cliente vuelve a contar desde aqui (mientras corria el CGI no se aplicaba).
 	prepareResponseForSending(client, response, fileFd, fileSize);
 	if (e.getCloseConnection())
 		client.setKeepAlive(false);
@@ -1627,8 +1652,8 @@ void Server::checkCgiProcesses()
 HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 {
 	std::map<std::string, std::string> cgiHeaders;
-	std::string body;
-	CgiHandler::splitOutput(cgi.getRawOutput(), cgiHeaders, body);
+	std::string body; // Vacio si el body esta en fichero temporal (se envia desde finishCgi()).
+	cgi.getOutput(cgiHeaders, body);
 
 	HTTPResponse response;
 	HTTPStatus status = OK;
@@ -1676,9 +1701,10 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 		response.setHeader("Content-Type", "text/html");
 
 	std::ostringstream lengthStream;
-	lengthStream << body.size();
+	lengthStream << (cgi.hasBodyFile() ? cgi.getBodySize() : body.size());
 	response.setHeader("Content-Length", lengthStream.str());
-	response.setBody(body);
+	if (!cgi.hasBodyFile())
+		response.setBody(body);
 	return response;
 }
 

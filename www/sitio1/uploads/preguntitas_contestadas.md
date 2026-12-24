@@ -151,16 +151,30 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 
 ## 2. Riesgos importantes
 
-### 2.1 Memoria sin límite y copias redundantes
+### 2.1 Memoria sin límite y copias redundantes (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
-- **Dónde:** `CgiHandler::_rawOutput` (`readFromStdout`), `_pendingBody` (`setupParent`), `Server::readFromClient()` (`srcs/server/Server.cpp:349-377`), `Client::_recvBuffer`, `Server::buildCgiResponse()`, `HTTPResponse::serialize()`.
-- **Qué pasa:**
-  - `_rawOutput` crece sin límite si el CGI escribe indefinidamente; el timeout de 10 s no impide que en ese tiempo se consuman cientos de MB.
-  - Mientras un CGI está activo, `readFromClient()` sigue recibiendo y añadiendo datos al `recvBuffer` del cliente sin tope; un cliente malicioso puede hacerlo crecer con peticiones pipelined.
-  - El body se copia varias veces (`HTTPRequest::_body`, `CgiHandler::Request::body`, `_pendingBody`, `body` de `splitOutput`, `HTTPResponse::_body`, `sendBuffer`).
-- **Propuesta:** acotar el tamaño máximo de salida CGI y de datos pendientes por cliente; liberar `_pendingBody` tras enviarlo; reducir copias; documentar si se aplica `client_max_body_size` también a CGI o un límite propio. En `readFromClient`, mientras haya CGI activo, o bien dejar de leer (y controlar el backpressure) o cerrar/error si se supera un máximo razonable.
-- **Afecta:** `CgiHandler`, `Server`, `Client`.
-- **Prioridad:** alta (robustez/seguridad, stress).
+- **Dónde:** `CgiHandler::readFromStdout()` y nuevas funciones de guardado de salida (`storeOutput`, `locateHeaders`, `spillBodyToFile`, `openBodyFile`...), `CgiHandler::closeStdin()`, `Server::handleCgiEvent()`, `Server::finishCgi()`, `Server::buildCgiResponse()`, `Server::tryStartCgi()`, `Server::checkClientTimeouts()`, `HTTPStatus` (nuevo 502).
+- **Qué pasaba:**
+  - `_rawOutput` crecía sin límite si el CGI escribía indefinidamente; el timeout de 10 s no impedía que en ese tiempo se consumieran cientos de MB.
+  - Mientras un CGI estaba activo, `readFromClient()` seguía recibiendo y añadiendo datos al `recvBuffer` del cliente sin tope; un cliente malicioso podía hacerlo crecer con peticiones pipelined.
+  - El body se copiaba varias veces (`HTTPRequest::_body`, `CgiHandler::Request::body`, `_pendingBody`, `body` de `splitOutput`, `HTTPResponse::_body`, `sendBuffer`).
+- **Corregido:**
+  - **Salida del CGI (híbrido memoria / fichero temporal):** las cabeceras del CGI se guardan en memoria. El body también, hasta **1 MiB**; a partir de ahí se pasa a un **fichero temporal** y se envía al cliente con el mismo mecanismo que los ficheros estáticos (`Client::setFile`), por bloques de `FILE_BUFFER_SIZE`. Tope total de **1 GiB**: si se supera (o el `Content-Length` anunciado ya lo supera) se responde **502 Bad Gateway**. Si no se puede crear o escribir el fichero, **500**. Ambos errores pasan por el `try/catch` de `handleCgiEvent()` y respetan `error_page` (ver 1.9).
+  - **Fichero temporal sin funciones prohibidas:** `/tmp/webserv_cgi_<time>_<contador>` se abre dos veces con `open()` (escritura con `O_EXCL` y lectura, así la lectura empieza en el byte 0 sin `lseek()`), y el nombre se borra al momento con `std::remove()` (no hay `unlink()`). El contenido sigue accesible mientras haya fds abiertos y el sistema lo libera al cerrar el último: nunca quedan ficheros en `/tmp`, tampoco si el cliente se desconecta o el CGI falla. El subject permite `read`/`write` sobre ficheros regulares sin pasar por `poll()`.
+  - **`Content-Length` del CGI (1.10) también en modo fichero:** se responde al recibir los bytes anunciados y se descarta lo sobrante.
+  - **Salida sin cabeceras:** si llegan más de 16 KiB sin línea en blanco, se considera que el script no manda cabeceras y todo es body (igual que hacía `splitOutput()`). Así las cabeceras nunca crecen sin límite y no se rompe el soporte de CGIs sin cabeceras.
+  - **`recvBuffer` (backpressure):** al arrancar el CGI, `tryStartCgi()` deja el socket del cliente sin eventos (`setPollEvent(fd, 0)`). Lo que envíe el cliente se queda en el buffer del kernel y TCP lo frena; `poll()` sigue avisando de `POLLHUP`/`POLLERR`. Al terminar el CGI se pasa a `POLLOUT` como antes. Mismo enfoque que nginx: no lee la siguiente petición mientras espera al upstream.
+  - **Timeout de cliente vs CGI (parte de 2.3):** `checkClientTimeouts()` no se aplica a clientes con CGI en curso (manda el timeout del CGI) y `finishCgi()`/`sendCgiError()` reinician `lastActivity` al responder.
+  - **Copias:** `_pendingBody` se libera en `closeStdin()` en cuanto termina de enviarse (con `std::string().swap()`, porque en C++98 `clear()` no libera la memoria). Los bodies grandes ya no pasan por `splitOutput`, `HTTPResponse::_body` ni `sendBuffer`.
+- **Arreglado de paso (fallo no detectado antes):** dos peticiones CGI encadenadas en la misma conexión (pipelining) fallaban, incluso con CGIs pequeños: solo llegaba la primera respuesta. Tras enviarla, `writeToClient()` llamaba a `processNextRequest()`, que arrancaba el segundo CGI, pero el socket se quedaba en `POLLOUT` con el `sendBuffer` vacío; en la siguiente vuelta `writeToClient()` daba la respuesta por enviada y cerraba o reiniciaba el cliente antes de que el CGI respondiera. Con el socket sin eventos mientras dura el CGI ya no ocurre.
+- **Escenario cubierto (pruebas `PRUEBA CGI SALIDA GRANDE` en `make test`):** salidas de 1 MiB y 1 MiB + 1 (límite memoria/fichero) y 20 MiB comparadas byte a byte; `Content-Length` de 3 MiB con el CGI vivo; 100 KB sin cabeceras; `HEAD` de 5 MiB con keep-alive; `Content-Length` > 1 GiB → 502; pipelining detrás de un CGI; 10 × 5 MiB en paralelo con memoria acotada (+8,5 MB frente a +80 MB antes del arreglo); cliente que corta a mitad sin dejar fds ni ficheros en `/tmp`. La salida infinita (tope de 1 GiB) se probó a mano pero no está en `make test`, porque ocuparía 1 GiB en `/tmp` (en algunas máquinas `tmpfs`, es decir RAM).
+- **A tener en cuenta:**
+  - Con el socket sin eventos, si el cliente se desconecta mientras corre su CGI no se detecta hasta intentar enviarle la respuesta (como mucho el timeout del CGI, 10 s); entonces se desconecta limpiamente.
+  - No se hace streaming de la salida del CGI (`Transfer-Encoding: chunked`): el subject no lo exige y sería un rediseño. Queda como mejora opcional.
+  - Siguen existiendo las copias del body de la petición `HTTPRequest::_body` → `CgiHandler::Request::body` → `_pendingBody` (acotadas por `client_max_body_size`).
+  - `fcntl(F_SETFD, FD_CLOEXEC)` en los fds del fichero temporal: el subject solo nombra `F_SETFL`, `O_NONBLOCK` y `FD_CLOEXEC`; es la misma duda que en 1.4. Alternativa: `O_CLOEXEC` en el `open()`.
+  - Relacionado y pendiente: las cabeceras de la **petición** no tienen tope (si nunca llega `\r\n\r\n`, `recvBuffer` crece). Se podría limitar con un `MAX_HEADER_SIZE` y responder 431/400.
+- **Afecta:** `CgiHandler`, `Server`, `HTTPStatus`, `tests/e2e` (`fixtures.py`, `suites_cgi.py`, `run.py`).
 
 ### 2.2 Cabeceras hop-by-hop reenviadas desde CGI
 
