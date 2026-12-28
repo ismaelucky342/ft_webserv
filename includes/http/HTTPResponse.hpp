@@ -27,11 +27,12 @@ public:
 
 	int getStatusCode() const;
 	const std::string &getStatusMessage() const;
-	const std::map<std::string, std::string> &getHeaders() const;
+	const std::multimap<std::string, std::string> &getHeaders() const;
 	const std::string &getBody() const;
 	void setStatusCode(HTTPStatus code);
 	void setStatusMessage(const std::string &message);
 	void setHeader(const std::string &key, const std::string &value);
+	void addHeader(const std::string &key, const std::string &value);
 	void setBody(const std::string &newBody);
 
 	std::string serialize() const;
@@ -40,7 +41,7 @@ public:
 private:
 	HTTPStatus _statusCode;
 	std::string _statusMessage;
-	std::map<std::string, std::string> _headers;
+	std::multimap<std::string, std::string> _headers; // multimap: admite cabeceras repetidas (Set-Cookie) con addHeader().
 	std::string _body;
 
 	std::string serializeStatusLine() const;

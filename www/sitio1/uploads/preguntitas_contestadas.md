@@ -92,7 +92,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `Server::handleCgiEvent`, `CgiHandler::writeToStdin`.
 - **Prioridad:** imprescindible.
 
-### 1.7 Cabeceras CGI duplicadas, mayúsculas y malformadas
+### 1.7 Cabeceras CGI duplicadas, mayúsculas y malformadas (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `CgiHandler::splitOutput()` (`srcs/cgi/CgiHandler.cpp:391-432`), `Server::buildCgiResponse()` (`srcs/server/Server.cpp:1549-1585`), `HTTPResponse::setHeader()` (`srcs/http/HTTPResponse.cpp:135`).
 - **Qué pasa:**
@@ -122,7 +122,7 @@ A continuación se detalla todo por categorías, indicando archivo/función, esc
 - **Afecta:** `Server::buildCgiResponse`, `HTTPStatus`.
 - **Prioridad:** imprescindible.
 
-### 1.9 Los errores CGI ignoran `error_page`
+### 1.9 Los errores CGI ignoran `error_page` (ARREGLADO A FALTA DE AUDITORIA FINAL)
 
 - **Dónde:** `Server::finishCgi()` (`srcs/server/Server.cpp:1442-1471`), `Server::failCgi()` (`srcs/server/Server.cpp:1476-1487`), `Server::checkCgiTimeouts()` (`srcs/server/Server.cpp:1512-1542`).
 - **Qué pasa:** los tres caminos usan `createDefaultErrorPage(...)` en vez de `createErrorResponse(...)`. Errores como salida CGI vacía (500), fallo de pipe/POLLERR (500) o timeout (504) no respetan las páginas configuradas con `error_page`, a diferencia del resto de errores HTTP.

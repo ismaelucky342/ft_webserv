@@ -48,6 +48,18 @@ public:
 		STDIN_WRITE_FAILED
 	};
 
+	// Error en la salida del CGI. Lo consulta el server tras readFromStdout()
+	// para decidir la respuesta HTTP (este modulo no conoce HTTP).
+	enum OutputError
+	{
+		OUTPUT_OK,
+		OUTPUT_INVALID_HEADERS // cabeceras CGI malformadas o campos CGI repetidos con valores distintos
+	};
+
+	// Cabeceras CGI en el orden en que llegan. No uso un map para no perder
+	// las repetidas (p. ej. varias Set-Cookie, que deben ir en lineas separadas).
+	typedef std::vector<std::pair<std::string, std::string> > HeaderList;
+
 	// Guardo aqui lo minimo que necesito para lanzar un CGI, desacoplado
 	// de HTTPRequest/Config. Cuando conecte esto con el resto del server,
 	// simplemente relleno esta struct a partir de esas clases reales.
@@ -101,6 +113,8 @@ public:
 
 	State getState() const;
 
+	OutputError getOutputError() const;
+
 	// Salida cruda del script (headers CGI + body), lista para separar
 	// con splitOutput() una vez isComplete() sea true.
 	const std::string &getRawOutput() const;
@@ -123,8 +137,8 @@ public:
 	// Separo la salida cruda del CGI en headers + body, siguiendo el
 	// formato CGI estandar (cabeceras, linea en blanco, body). Si el
 	// script no imprime cabeceras, trato todo el output como body.
-	static bool splitOutput(const std::string &raw, std::map<std::string, std::string> &headers,
-							 std::string &body);
+	// Devuelvo false si alguna cabecera esta malformada.
+	static bool splitOutput(const std::string &raw, HeaderList &headers, std::string &body);
 
 private:
 	State _state;
@@ -140,6 +154,7 @@ private:
 	bool _headersParsed;		// ya he visto el final de las cabeceras
 	bool _hasContentLength;		// el CGI ha mandado un Content-Length valido
 	size_t _expectedOutputSize; // cabeceras + separador + Content-Length
+	OutputError _outputError;
 
 	time_t _startTime;
 	static const int TIMEOUT_SECONDS = 10;
@@ -162,8 +177,8 @@ private:
 	bool hasFullContentLength();
 	static bool findHeaderEnd(const std::string &raw, size_t from, size_t &headerEnd,
 							  size_t &separatorLen);
-	static void parseHeaders(const std::string &headerBlock,
-							 std::map<std::string, std::string> &headers);
+	static bool parseHeaders(const std::string &headerBlock, HeaderList &headers);
+	static bool hasConsistentCgiFields(const HeaderList &headers);
 
 	std::vector<std::string> buildEnv(const Request &request) const;
 	char **envToArgv(const std::vector<std::string> &env) const;

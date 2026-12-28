@@ -89,9 +89,9 @@ const std::string &HTTPResponse::getStatusMessage() const
 /**
  * Get the headers of the HTTP response.
  * 
- * @return A constant reference to the headers map.
+ * @return A constant reference to the headers multimap.
  */
-const std::map<std::string, std::string> &HTTPResponse::getHeaders() const
+const std::multimap<std::string, std::string> &HTTPResponse::getHeaders() const
 {
 	return _headers;
 }
@@ -127,14 +127,29 @@ void HTTPResponse::setStatusMessage(const std::string &message)
 }
 
 /**
- * Set a header in the HTTP response.
+ * Set a header in the HTTP response, replacing any previous value(s) with the same key.
  * 
  * @param key The header key.
  * @param value The header value.
  */
 void HTTPResponse::setHeader(const std::string &key, const std::string &value)
 {
-	_headers[stringUtils::toLowerString(key)] = value;
+	std::string lowerKey = stringUtils::toLowerString(key);
+	_headers.erase(lowerKey); // multimap no tiene operator[]: borramos las que hubiera para sustituir, como antes.
+	_headers.insert(std::make_pair(lowerKey, value));
+}
+
+/**
+ * Add a header to the HTTP response without replacing the existing ones with
+ * the same key. Each one is serialized on its own line (needed for Set-Cookie,
+ * whose values cannot be joined with commas).
+ * 
+ * @param key The header key.
+ * @param value The header value.
+ */
+void HTTPResponse::addHeader(const std::string &key, const std::string &value)
+{
+	_headers.insert(std::make_pair(stringUtils::toLowerString(key), value));
 }
 
 /**
@@ -196,7 +211,7 @@ std::string HTTPResponse::serializeStatusLine() const
 std::string HTTPResponse::serializeHeaders() const
 {
 	std::ostringstream serializedHeadersStream;
-	for (std::map<std::string, std::string>::const_iterator it = _headers.begin();
+	for (std::multimap<std::string, std::string>::const_iterator it = _headers.begin();
 		 it != _headers.end(); ++it)
 	{
 		serializedHeadersStream << it->first << ": " << it->second << "\r\n";

@@ -6,6 +6,7 @@
 #include "http/HTTPException.hpp"
 #include "http/HTTPStatus.hpp"
 #include "stringUtils.hpp"
+#include "headerUtils.hpp"
 #include "limits"
 
 /**
@@ -102,10 +103,9 @@ void HTTPRequestParser::parseHeaders(HTTPRequest &request, const std::string &ra
 		if (!headerLine.empty() && headerLine[headerLine.size() - 1] == '\r') // Asi que sin no esta vacio y el ultimo caracter es '\r', lo eliminamos.
 			headerLine.erase(headerLine.size() - 1); //erase elimina el caracter en la posicion indicada, que es la ultima posicion del string.
 
-		// Rechazar obsolete line folding (obs-fold). El line folding es cuando un header se divide en varias lineas, y las lineas siguientes empiezan con un espacio o tabulador. Esto es obsoleto segun la RFC 7230, y no lo soportamos.
-		if (!headerLine.empty() && (headerLine[0] == ' ' || headerLine[0] == '\t'))
+		// headerUtils::parseHeaderLine() rechaza obs-fold, lineas sin ':', nombres invalidos y valores con caracteres de control, y recorta el valor. Son las mismas reglas que se aplican a las cabeceras que devuelve un CGI.
+		if (!headerUtils::parseHeaderLine(headerLine, key, value))
 			throw HTTPException(BAD_REQUEST, true);
-		parseHeaderLine(headerLine, key, value);
 		handleDuplicateHeader(request, key, value); // Si el header ya existe, lo concatenamos con una coma y un espacio (o con un ';' en el caso de la cabecera 'Cookie'), En caso de que sea un header que no se puede repetir (como Host, Content-Length, Transfer-Encoding), lanzamos una excepcióncomo indica la RFC 7230.
 		request.setHeader(stringUtils::toLowerString(key), value);
 	}
@@ -187,50 +187,6 @@ size_t HTTPRequestParser::getHeadersEnd(const std::string &buffer)
 		return std::string::npos;
 
 	return pos + 4;
-}
-
-/**
- * Checks if a header name is valid, according to the token HTTP specification.
- * It allows alphanumeric characters and the following special characters: !#$%&'*+-.^_`|~
- *
- * name: The header name to check.
- * @return true if the header name is valid, false otherwise.
- */
-bool HTTPRequestParser::isValidHeaderName(const std::string &name)
-{
-	if (name.empty())
-		return false;
-
-	std::string validChars = "!#$%&'*+-.^_`|~";
-	for (size_t i = 0; i < name.size(); ++i)
-	{
-		unsigned char c = static_cast<unsigned char>(name[i]); // Convertimos a unsigned char para evitar problemas con caracteres extendidos y comparaciones negativas.
-		// Si no esta entre A-Z, a-z, 0-9 o no esta en los caracteres especiales permitidos, devolvemos false.
-		if (!((c >= 'A' && c <= 'Z') ||
-			  (c >= 'a' && c <= 'z') ||
-			  (c >= '0' && c <= '9') ||
-			  validChars.find(c) != std::string::npos))
-			return false;
-	}
-	return true;
-}
-
-/**
- * Checks if a header value is valid.
- * It rejects control characters (ASCII 0-31), except tab (ASCII 9), and DEL (ASCII 127).
- *
- * value: The header value to check.
- * @return true if the header value is valid, false otherwise.
- */
-bool HTTPRequestParser::isValidHeaderValue(const std::string &value)
-{
-	for (size_t i = 0; i < value.size(); ++i)
-	{
-		unsigned char c = static_cast<unsigned char>(value[i]); // Como convertimos el valor a unsigned char, no nos encotraremos valores negativos por lo que no validamos que c >= 0. 
-		if ((c <= 31 && c != 9) || c == 127) // ASCII 127 es DEL, que también es un carácter de control. c != 9 permite el tab o '\t' (ASCII 9).
-			return false;
-	}
-	return true;
 }
 
 /**
@@ -411,29 +367,4 @@ void HTTPRequestParser::parseVersion(HTTPRequest &request, const std::string &ve
 	if (version != "HTTP/1.1" && version != "HTTP/1.0")
 		throw HTTPException(HTTP_VERSION_NOT_SUPPORTED, true);
 	request.setVersion(version);
-}
-
-/**
- * Parses a single header line.
- *
- * headerLine: The header line to parse.
- * key: The key of the header.
- * value: The value of the header.
- */
-void HTTPRequestParser::parseHeaderLine(const std::string &headerLine, std::string &key, std::string &value)
-{
-	size_t colonPos = headerLine.find(':');
-	if (colonPos == std::string::npos)
-		throw HTTPException(BAD_REQUEST, true);
-
-	key = headerLine.substr(0, colonPos);
-	if (!isValidHeaderName(key))
-		throw HTTPException(BAD_REQUEST, true);
-
-	value = headerLine.substr(colonPos + 1);
-	if (!isValidHeaderValue(value))
-		throw HTTPException(BAD_REQUEST, true);
-
-	// Quitamos espacios y tabs alrededor del valor porque la RFC 7230 indica que los espacios y tabs al principio y al final del valor de un header deben ser ignorados (por lo tanto pueden aparecer y no seria error).
-	value = stringUtils::trim(value);
 }

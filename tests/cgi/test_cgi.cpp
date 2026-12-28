@@ -105,12 +105,12 @@ static bool runCase(const char *label, const std::string &scriptPath,
 		return false;
 	}
 
-	std::map<std::string, std::string> headers;
+	CgiHandler::HeaderList headers;
 	std::string outBody;
 	CgiHandler::splitOutput(cgi.getRawOutput(), headers, outBody);
 
 	std::cout << "  headers:" << std::endl;
-	for (std::map<std::string, std::string>::const_iterator it = headers.begin();
+	for (CgiHandler::HeaderList::const_iterator it = headers.begin();
 		 it != headers.end(); ++it)
 		std::cout << "    " << it->first << ": " << it->second << std::endl;
 	std::cout << "  body:" << std::endl << outBody << std::endl;

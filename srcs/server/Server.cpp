@@ -1482,6 +1482,9 @@ void Server::handleCgiEvent(int fd, short revents, int clientFd, bool isStdin)
 		if (cgi->getStdoutFd() == -1) // Salida completa (EOF o Content-Length alcanzado): dejamos de vigilar el pipe.
 			removePollFd(fd);
 
+		if (cgi->getOutputError() == CgiHandler::OUTPUT_INVALID_HEADERS) // Cabeceras malformadas o campos CGI contradictorios: el fallo es del script (como nginx, "upstream sent invalid header").
+			throw HTTPException(BAD_GATEWAY, false);
+
 		if (cgi->isComplete()) // Respondemos ya, aunque el proceso hijo siga vivo.
 		{
 			finishCgi(clientFd); // Puede lanzar HTTPException (salida vacia o Status invalido).
@@ -1638,7 +1641,7 @@ void Server::checkCgiProcesses()
  */
 HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 {
-	std::map<std::string, std::string> cgiHeaders;
+	CgiHandler::HeaderList cgiHeaders; // Ya validadas por CgiHandler al leerlas; conservan el orden y las repetidas.
 	std::string body;
 	CgiHandler::splitOutput(cgi.getRawOutput(), cgiHeaders, body);
 
@@ -1647,7 +1650,7 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 	bool invalidStatus = false;
 	bool hasContentType = false;
 
-	for (std::map<std::string, std::string>::const_iterator it = cgiHeaders.begin(); it != cgiHeaders.end(); ++it)
+	for (CgiHandler::HeaderList::const_iterator it = cgiHeaders.begin(); it != cgiHeaders.end(); ++it)
 	{
 		std::string key = stringUtils::toLowerString(it->first);
 		if (key == "status")
@@ -1672,11 +1675,16 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 				invalidStatus = true;
 			continue;
 		}
-		if (key == "content-type")
-			hasContentType = true;
 		if (key == "content-length") // No nos fiamos del que diga el script: lo recalculamos.
 			continue;
-		response.setHeader(it->first, it->second);
+		if (key == "content-type" || key == "location") // Campos unicos (si se repiten, CgiHandler ya ha comprobado que es con el mismo valor).
+		{
+			if (key == "content-type")
+				hasContentType = true;
+			response.setHeader(it->first, it->second);
+			continue;
+		}
+		response.addHeader(it->first, it->second); // El resto se reenvia tal cual, una linea por cabecera (varias Set-Cookie, etc.).
 	}
 
 	if (invalidStatus)

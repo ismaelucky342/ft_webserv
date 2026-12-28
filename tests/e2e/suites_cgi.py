@@ -1,11 +1,12 @@
-"""Suites de CGI: GET CGI, POST CGI, errores/timeout y subida."""
+"""Suites de CGI: GET CGI, POST CGI, errores/timeout, subida y cabeceras."""
 
 import os
+import socket
 import time
 
 import colors
 from common import Fail, call, require, require_2xx, require_contains, require_status, snippet
-from http_client import raw_sequence
+from http_client import raw_exchange, raw_sequence
 
 
 def suite_get_cgi(runner, env):
@@ -380,3 +381,124 @@ def suite_upload(runner, env):
     runner.check("recuperar el fichero subido con GET", test_download)
 
 
+def _raw_head(host, port, path, timeout=5.0):
+    """Devuelve las líneas de cabecera crudas (bytes) de una respuesta GET."""
+    sock = socket.create_connection((host, port), timeout=timeout)
+    try:
+        sock.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n"
+                     f"Connection: close\r\n\r\n".encode())
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        sock.close()
+    return data.split(b"\r\n\r\n", 1)[0].split(b"\r\n")
+
+
+def suite_headers(runner, env):
+    """Validación de cabeceras (punto 1.7) con headerUtils, en los dos sentidos.
+
+    Peticiones: una cabecera malformada sigue dando 400 (HTTPRequestParser).
+    Salida del CGI: las mismas reglas dan 502 (el fallo es del script).
+    """
+    runner.start_section("PRUEBA CABECERAS", colors.CYAN)
+    host, port = "127.0.0.1", env.port_a
+
+    def raw_request_status(header_line):
+        raw = (b"GET / HTTP/1.1\r\nHost: localhost\r\n" + header_line +
+               b"\r\nConnection: close\r\n\r\n")
+        return raw_exchange(host, port, raw).status
+
+    def test_request_invalid_headers():
+        cases = (
+            (b"X Dos: v", "nombre con espacio"),
+            (b"X-Uno : v", "espacio antes de ':'"),
+            (b"   X-Tres: v", "obs-fold"),
+            (b": sin-nombre", "nombre vacío"),
+            (b"linea sin dos puntos", "sin ':'"),
+            (b"X-Ctl: a\x01b", "carácter de control"),
+        )
+        for line, label in cases:
+            status = raw_request_status(line)
+            require(status == 400, f"petición con {label}: webserv devolvió {status}; se esperaba 400")
+        return "petición con cabeceras malformadas: 400 (mismo comportamiento tras usar headerUtils)"
+
+    def test_request_valid_trim():
+        status = raw_request_status(b"X-Tab:\tvalor\t ")
+        require(status == 200, f"webserv devolvió {status}; se esperaba 200")
+        return "petición con espacios/tabuladores alrededor del valor: se aceptan (200)"
+
+    def cgi_case(case):
+        return call(env, "a", "GET", f"/cgi-bin/header_cases.py?{case}", follow_redirects=False)
+
+    def raw_values(response, name):
+        return [value for key, value in response.raw_headers if key.lower() == name]
+
+    def test_cgi_set_cookie():
+        response = cgi_case("cookies")
+        require_status(response, 200)
+        cookies = raw_values(response, "set-cookie")
+        require(cookies == ["a=1", "b=2"],
+                f"Set-Cookie recibidas: {cookies!r}; se esperaban dos líneas ['a=1', 'b=2']")
+        return "varias Set-Cookie del CGI llegan cada una en su propia línea"
+
+    def test_cgi_repeated_generic():
+        response = cgi_case("multi")
+        require_status(response, 200)
+        values = raw_values(response, "x-multi")
+        require(values == ["1", "2"], f"X-Multi recibidas: {values!r}; se esperaban ['1', '2']")
+        return "una cabecera genérica repetida se reenvía en líneas separadas"
+
+    def test_cgi_same_content_type():
+        response = cgi_case("same_ctype")
+        require_status(response, 200)
+        values = raw_values(response, "content-type")
+        require(values == ["text/plain"],
+                f"Content-Type recibidas: {values!r}; se esperaba una sola 'text/plain'")
+        return "Content-Type repetido con el mismo valor: 200 y una sola cabecera"
+
+    def test_cgi_trim():
+        lines = _raw_head(host, port, "/cgi-bin/header_cases.py?trim")
+        require(lines[0].startswith(b"HTTP/1.1 200"), f"línea de estado: {lines[0]!r}")
+        require(b"content-type: text/plain" in lines,
+                f"no se recortó el valor de Content-Type: {lines!r}")
+        require(b"x-tab: valor" in lines, f"no se recortó el valor de X-Tab: {lines!r}")
+        return "espacios y tabuladores alrededor del valor se recortan en la respuesta"
+
+    def test_cgi_invalid_headers():
+        cases = (
+            ("ctype_conflict", "Content-Type con valores distintos"),
+            ("length_conflict", "Content-Length con valores distintos"),
+            ("location_conflict", "Location con valores distintos"),
+            ("name_space", "nombre con espacio"),
+            ("name_trailing_space", "espacio antes de ':'"),
+            ("obs_fold", "obs-fold"),
+            ("empty_name", "nombre vacío"),
+            ("no_colon", "línea sin ':'"),
+            ("cr_value", "CR suelto en el valor"),
+            ("nul_value", "NUL en el valor"),
+        )
+        for case, label in cases:
+            response = cgi_case(case)
+            require(response.status == 502,
+                    f"CGI con {label}: webserv devolvió {response.status}; se esperaba 502")
+        return f"{len(cases)} casos de cabeceras CGI malformadas o contradictorias devuelven 502"
+
+    def test_alive_after():
+        response = call(env, "a", "GET", "/cgi-bin/headers.py")
+        require_status(response, 200)
+        require_contains(response, "HEADERS_OK")
+        return "webserv sigue sirviendo CGI con cabeceras normales tras los errores"
+
+    runner.check("petición con cabeceras malformadas devuelve 400", test_request_invalid_headers)
+    runner.check("petición con espacios alrededor del valor se acepta", test_request_valid_trim)
+    runner.check("CGI con varias Set-Cookie", test_cgi_set_cookie)
+    runner.check("CGI con cabecera genérica repetida", test_cgi_repeated_generic)
+    runner.check("CGI con Content-Type repetido e idéntico", test_cgi_same_content_type)
+    runner.check("CGI: se recortan espacios y tabuladores del valor", test_cgi_trim)
+    runner.check("CGI con cabeceras malformadas o contradictorias devuelve 502",
+                 test_cgi_invalid_headers)
+    runner.check("webserv sigue vivo tras cabeceras CGI inválidas", test_alive_after)

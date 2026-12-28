@@ -261,6 +261,29 @@ echo "SHELL_CGI_OK"
         _write_file(cgi_dir / "redirect.py", redirect_script, executable=True)
         _write_file(cgi_dir / "headers.py", headers_script, executable=True)
         _write_file(cgi_dir / "cookie.py", cookie_script, executable=True)
+        # Cabeceras CGI segun la query (punto 1.7). Se escriben en crudo con
+        # os.write para poder mandar CR sueltos, NUL, tabuladores, etc.
+        header_cases_script = '''#!/usr/bin/env python3
+import os
+cases = {
+    "cookies": b"Content-Type: text/plain\\r\\nSet-Cookie: a=1\\r\\nSet-Cookie: b=2\\r\\n\\r\\nOK",
+    "multi": b"Content-Type: text/plain\\r\\nX-Multi: 1\\r\\nX-Multi: 2\\r\\n\\r\\nOK",
+    "same_ctype": b"Content-Type: text/plain\\r\\ncontent-type: text/plain\\r\\n\\r\\nOK",
+    "trim": b"Content-Type:\\ttext/plain  \\r\\nX-Tab: \\tvalor\\t\\r\\n\\r\\nOK",
+    "ctype_conflict": b"Content-Type: text/plain\\r\\ncontent-type: application/json\\r\\n\\r\\nOK",
+    "length_conflict": b"Content-Length: 2\\r\\ncontent-length: 3\\r\\n\\r\\nOK!",
+    "location_conflict": b"Status: 302 Found\\r\\nLocation: /a\\r\\nLocation: /b\\r\\n\\r\\nOK",
+    "name_space": b"X Dos: v\\r\\nContent-Type: text/plain\\r\\n\\r\\nOK",
+    "name_trailing_space": b"X-Uno : v\\r\\nContent-Type: text/plain\\r\\n\\r\\nOK",
+    "obs_fold": b"Content-Type: text/plain\\r\\n   X-Tres: v\\r\\n\\r\\nOK",
+    "empty_name": b": sin-nombre\\r\\nContent-Type: text/plain\\r\\n\\r\\nOK",
+    "no_colon": b"Content-Type: text/plain\\r\\nlinea sin dos puntos\\r\\n\\r\\nOK",
+    "cr_value": b"Content-Type: text/plain\\r\\nX-Inject: a\\rX-Evil: 1\\r\\n\\r\\nOK",
+    "nul_value": b"Content-Type: text/plain\\r\\nX-Nul: a\\x00b\\r\\n\\r\\nOK",
+}
+os.write(1, cases[os.environ.get("QUERY_STRING", "")])
+'''
+        _write_file(cgi_dir / "header_cases.py", header_cases_script, executable=True)
         _write_file(cgi_dir / "relative_data.txt", "DATO_RELATIVO_CGI\n")
         _write_file(self.root_a / "cgi-sh" / "hello.sh", shell_script, executable=True)
 

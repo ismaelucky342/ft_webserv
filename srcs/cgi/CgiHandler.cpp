@@ -1,5 +1,6 @@
 #include "cgi/CgiHandler.hpp"
 #include "stringUtils.hpp"
+#include "headerUtils.hpp"
 
 #include <unistd.h>
 #include <signal.h>
@@ -13,7 +14,7 @@
 CgiHandler::CgiHandler()
 	: _state(NOT_STARTED), _pid(-1), _stdinFd(-1), _stdoutFd(-1), _bodyBytesSent(0),
 	  _headerSearchPos(0), _headersParsed(false), _hasContentLength(false),
-	  _expectedOutputSize(0), _startTime(0)
+	  _expectedOutputSize(0), _outputError(OUTPUT_OK), _startTime(0)
 {
 }
 
@@ -199,6 +200,9 @@ CgiHandler::StdinWriteResult CgiHandler::writeToStdin()
  * La salida esta completa con EOF o, si el script mando Content-Length, al
  * recibir esos bytes. En ambos casos cierro stdout y paso a DONE, aunque el
  * proceso siga vivo: recogerlo es un asunto aparte (ver checkTermination).
+ *
+ * Si las cabeceras no son validas tambien dejo de leer: el motivo queda en
+ * getOutputError() y el server responde el error y termina el CGI.
  */
 void CgiHandler::readFromStdout()
 {
@@ -213,7 +217,7 @@ void CgiHandler::readFromStdout()
 	if (n > 0)
 	{
 		_rawOutput.append(buffer, static_cast<size_t>(n));
-		if (!hasFullContentLength())
+		if (!hasFullContentLength() && _outputError == OUTPUT_OK)
 			return;
 	}
 	closeStdout();
@@ -225,6 +229,7 @@ void CgiHandler::readFromStdout()
  * el CGI. Las cabeceras pueden llegar partidas en varias lecturas, y las
  * analizo una sola vez. Sin un Content-Length valido devuelvo siempre false:
  * entonces el final lo marca EOF. Si el script escribe de mas, lo descarto.
+ * Si las cabeceras no son validas, lo anoto en _outputError.
  */
 bool CgiHandler::hasFullContentLength()
 {
@@ -242,14 +247,19 @@ bool CgiHandler::hasFullContentLength()
 		_headersParsed = true;
 
 		size_t bodyStart = headerEnd + separatorLen;
-		std::map<std::string, std::string> headers;
-		parseHeaders(_rawOutput.substr(0, headerEnd), headers);
-		for (std::map<std::string, std::string>::const_iterator it = headers.begin();
-			 it != headers.end(); ++it)
+		// Valido las cabeceras en cuanto las tengo: si estan mal no tiene sentido
+		// seguir leyendo, y asi el error llega enseguida aunque el CGI siga vivo.
+		HeaderList headers;
+		if (!parseHeaders(_rawOutput.substr(0, headerEnd), headers) || !hasConsistentCgiFields(headers))
+		{
+			_outputError = OUTPUT_INVALID_HEADERS;
+			return false;
+		}
+		for (HeaderList::const_iterator it = headers.begin(); it != headers.end(); ++it)
 		{
 			size_t length = 0;
 			if (stringUtils::toLowerString(it->first) == "content-length"
-				&& stringUtils::parseSizeT(stringUtils::trim(it->second), length)
+				&& stringUtils::parseSizeT(it->second, length) // Un Content-Length no numerico se ignora y el final lo marca EOF.
 				&& length <= static_cast<size_t>(-1) - bodyStart) // La suma de abajo no debe desbordar.
 			{
 				_hasContentLength = true;
@@ -284,6 +294,11 @@ bool CgiHandler::checkTimeout()
 CgiHandler::State CgiHandler::getState() const
 {
 	return _state;
+}
+
+CgiHandler::OutputError CgiHandler::getOutputError() const
+{
+	return _outputError;
 }
 
 const std::string &CgiHandler::getRawOutput() const
@@ -517,8 +532,7 @@ bool CgiHandler::findHeaderEnd(const std::string &raw, size_t from, size_t &head
  * body. Si el script no imprime ninguna cabecera, trato todo como body
  * (esto es valido segun el subject).
  */
-bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::string> &headers,
-							 std::string &body)
+bool CgiHandler::splitOutput(const std::string &raw, HeaderList &headers, std::string &body)
 {
 	size_t headerEnd;
 	size_t separatorLen;
@@ -529,35 +543,63 @@ bool CgiHandler::splitOutput(const std::string &raw, std::map<std::string, std::
 		return true;
 	}
 
-	parseHeaders(raw.substr(0, headerEnd), headers);
 	body = raw.substr(headerEnd + separatorLen);
-	return true;
+	return parseHeaders(raw.substr(0, headerEnd), headers);
 }
 
 /**
- * Convierto el bloque de cabeceras (sin la linea en blanco final) en un mapa.
- * Las lineas sin ':' se ignoran.
+ * Convierto el bloque de cabeceras (sin la linea en blanco final) en una lista,
+ * conservando el orden y las repetidas. Cada linea se valida con las mismas
+ * reglas que las cabeceras de una peticion (headerUtils::parseHeaderLine):
+ * nombre valido, sin obs-fold, con ':' y sin caracteres de control en el valor.
+ *
+ * @return false en cuanto una linea no es una cabecera valida. En ese caso el
+ *         contenido de headers esta incompleto y no debe usarse.
  */
-void CgiHandler::parseHeaders(const std::string &headerBlock,
-							  std::map<std::string, std::string> &headers)
+bool CgiHandler::parseHeaders(const std::string &headerBlock, HeaderList &headers)
 {
 	std::istringstream stream(headerBlock);
 	std::string line;
+	std::string key;
+	std::string value;
+
 	while (std::getline(stream, line))
 	{
 		if (!line.empty() && line[line.size() - 1] == '\r')
 			line.erase(line.size() - 1);
-
-		size_t colon = line.find(':');
-		if (colon == std::string::npos)
-			continue;
-
-		std::string key = line.substr(0, colon);
-		std::string value = line.substr(colon + 1);
-		size_t start = value.find_first_not_of(' ');
-		if (start != std::string::npos)
-			value = value.substr(start);
-
-		headers[key] = value;
+		if (!headerUtils::parseHeaderLine(line, key, value))
+			return false;
+		headers.push_back(std::make_pair(key, value));
 	}
+	return true;
+}
+
+/**
+ * Los campos propios de CGI (Content-Type, Location, Status, RFC 3875) y
+ * Content-Length no pueden aparecer con valores distintos: no sabriamos cual
+ * usar. Si se repiten con el mismo valor no pasa nada. El resto de cabeceras
+ * si pueden repetirse (Set-Cookie, Cache-Control...).
+ */
+bool CgiHandler::hasConsistentCgiFields(const HeaderList &headers)
+{
+	const char *singleFields[] = {"content-type", "content-length", "location", "status"};
+	const size_t singleCount = sizeof(singleFields) / sizeof(singleFields[0]);
+
+	for (size_t i = 0; i < headers.size(); ++i)
+	{
+		std::string key = stringUtils::toLowerString(headers[i].first);
+		bool isSingle = false;
+		for (size_t f = 0; f < singleCount; ++f)
+			if (key == singleFields[f])
+				isSingle = true;
+		if (!isSingle)
+			continue;
+		for (size_t j = i + 1; j < headers.size(); ++j)
+		{
+			if (stringUtils::toLowerString(headers[j].first) == key
+				&& headers[j].second != headers[i].second)
+				return false;
+		}
+	}
+	return true;
 }
