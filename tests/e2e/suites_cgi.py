@@ -5,6 +5,7 @@ import time
 
 import colors
 from common import Fail, call, require, require_2xx, require_contains, require_status, snippet
+from http_client import raw_sequence
 
 
 def suite_get_cgi(runner, env):
@@ -295,11 +296,27 @@ def suite_cgi_errors(runner, env):
         require_contains(response, "QUERY_STRING=after=1")
         return "webserv sigue vivo y sirviendo CGI después de los errores"
 
+    def test_pipelined_cgi():
+        requests_raw = [
+            b"GET /cgi-bin/hello.py?pipe=1 HTTP/1.1\r\nHost: localhost\r\n"
+            b"Connection: keep-alive\r\n\r\n",
+            b"GET /cgi-bin/hello.py?pipe=2 HTTP/1.1\r\nHost: localhost\r\n"
+            b"Connection: close\r\n\r\n",
+        ]
+        first, second = raw_sequence("127.0.0.1", env.port_a, requests_raw,
+                                     ["GET", "GET"], timeout=10.0)
+        require_status(first, 200)
+        require_contains(first, "QUERY_STRING=pipe=1")
+        require_status(second, 200)
+        require_contains(second, "QUERY_STRING=pipe=2")
+        return "dos peticiones CGI encadenadas en una conexión: se responden las dos y en orden"
+
     runner.check("CGI con error devuelve 500", test_error_script)
     runner.check("CGI en bucle infinito devuelve 504", test_infinite_script)
     runner.check("cerrar stdout responde y el CGI se recoge", test_closed_stdout_answers_and_reaps)
     runner.check("CGI con Content-Length que sigue vivo", test_content_length_alive)
     runner.check("CGI: casos límite de Content-Length", test_content_length_cases)
+    runner.check("peticiones CGI encadenadas (pipelining)", test_pipelined_cgi)
     runner.check("webserv sigue vivo tras los errores CGI", test_alive_after_errors)
 
 

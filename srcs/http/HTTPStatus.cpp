@@ -53,6 +53,8 @@ std::string getStatusMessage(HTTPStatus status)
 		return "Internal Server Error";
 	case NOT_IMPLEMENTED:
 		return "Not Implemented";
+	case BAD_GATEWAY:
+		return "Bad Gateway";
 	case SERVICE_UNAVAILABLE:
 		return "Service Unavailable";
 	case GATEWAY_TIMEOUT:
@@ -95,6 +97,8 @@ std::string getErrorDescription(HTTPStatus status)
 			return "Se ha producido un error interno en el servidor.";
 		case NOT_IMPLEMENTED:
 			return "El servidor no admite la funcionalidad solicitada.";
+		case BAD_GATEWAY:
+			return "El servidor ha recibido una respuesta no valida del servicio externo.";
 		case SERVICE_UNAVAILABLE:
 			return "El servidor no esta disponible temporalmente.";
 		case GATEWAY_TIMEOUT:
@@ -146,6 +150,8 @@ HTTPStatus stringToHTTPStatus(const std::string &statusString)
 		return INTERNAL_SERVER_ERROR;
 	else if (statusString == "501")
 		return NOT_IMPLEMENTED;
+	else if (statusString == "502")
+		return BAD_GATEWAY;
 	else if (statusString == "503")
 		return SERVICE_UNAVAILABLE;
 	else if (statusString == "504")

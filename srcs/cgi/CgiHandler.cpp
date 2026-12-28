@@ -344,6 +344,7 @@ void CgiHandler::closeStdin()
 		close(_stdinFd);
 		_stdinFd = -1;
 	}
+	std::string().swap(_pendingBody); // Ya no se enviara: libero su memoria (clear() no lo garantiza en C++98).
 }
 
 void CgiHandler::closeStdout()

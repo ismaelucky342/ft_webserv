@@ -380,9 +380,9 @@ bool Server::readFromClient(int clientSocket)
 	DEBUG_OUT << "Request received: "; DEBUG_OUT.write(buffer, bytes); DEBUG_OUT << std::endl; //Linea para mostrar por pantalla la peticion y poder entenderla. IMP: luego podemos quitarla.
 	client.getRecvBuffer().append(buffer, bytes); //Añadimos lo que hemos leido al buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 
-	// Si este cliente tiene un CGI en curso, seguimos acumulando datos (para no
-	// dejarlos en el socket y evitar un busy loop con POLLIN) pero no procesamos
-	// otra peticion hasta que el CGI termine y su respuesta se haya enviado.
+	// Si este cliente tiene un CGI en curso no procesamos otra peticion hasta que
+	// el CGI termine y su respuesta se haya enviado. En la practica no llegamos
+	// aqui: tryStartCgi() deja de escuchar POLLIN en el socket mientras dura el CGI.
 	if (_cgiHandlers.find(clientSocket) == _cgiHandlers.end())
 		processNextRequest(clientSocket);
 	return true;
@@ -575,6 +575,11 @@ void Server::checkClientTimeouts()
 	std::map<int, Client>::iterator it = _clients.begin();
 	while (it != _clients.end())
 	{
+		if (_cgiHandlers.find(it->first) != _cgiHandlers.end()) // Con un CGI en curso manda el timeout del CGI (checkCgiTimeouts), no el del cliente.
+		{
+			++it;
+			continue;
+		}
 		if (difftime(curretTime, it->second.getLastActivity()) >= CLIENT_TIMEOUT)
 		{
 			DEBUG_OUT << "Client timed out." << std::endl;
@@ -1322,6 +1327,11 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 
 	_cgiHandlers[client.getFd()] = cgi;
 	client.setConfig(config); // Lo guardamos para que los errores del CGI (fuera ya de processNextRequest) puedan usar error_page.
+	// Mientras corre el CGI no leemos mas del cliente: lo que envie se queda en el
+	// buffer del socket y TCP le frena (backpressure), sin que crezca recvBuffer.
+	// poll() sigue avisando de POLLHUP/POLLERR. Al terminar el CGI se pasa a POLLOUT
+	// para enviar la respuesta, y entonces se vuelve a POLLIN para leer la siguiente petición.
+	setPollEvent(client.getFd(), 0);
 	if (cgi->getStdinFd() != -1)
 		addPollFd(cgi->getStdinFd(), POLLOUT); // En GET no hay body y stdin ya se ha cerrado.
 	if (cgi->getStdoutFd() != -1)
@@ -1518,6 +1528,7 @@ void Server::finishCgi(int clientFd)
 	if (clientIt == _clients.end())
 		return; // El cliente se ha desconectado mientras corria el CGI.
 	int fileFd = -1;
+	clientIt->second.setLastActivity(time(NULL)); // El timeout del cliente vuelve a contar desde aqui (mientras corria el CGI no se aplicaba).
 	prepareResponseForSending(clientIt->second, response, fileFd, 0);
 	setPollEvent(clientFd, POLLOUT);
 }
@@ -1547,6 +1558,7 @@ void Server::sendCgiError(int clientFd, const HTTPException &e)
 	int fileFd = -1;
 	size_t fileSize = 0;
 	HTTPResponse response = createErrorResponse(e, client.getConfig(), fileFd, fileSize);
+	client.setLastActivity(time(NULL)); // El timeout del cliente vuelve a contar desde aqui (mientras corria el CGI no se aplicaba).
 	prepareResponseForSending(client, response, fileFd, fileSize);
 	if (e.getCloseConnection())
 		client.setKeepAlive(false);
