@@ -1,3 +1,15 @@
+/* ************************************************************************** */
+/*                                                                            */
+/*                                                        :::      ::::::::   */
+/*   CgiHandler.cpp                                     :+:      :+:    :+:   */
+/*                                                    +:+ +:+         +:+     */
+/*   By: ide-dieg <ide-dieg@student.42madrid.com    +#+  +:+       +#+        */
+/*                                                +#+#+#+#+#+   +#+           */
+/*   Created: 2026/12/30 18:32:19 by ide-dieg          #+#    #+#             */
+/*   Updated: 2026/12/30 18:32:37 by ide-dieg         ###   ########.fr       */
+/*                                                                            */
+/* ************************************************************************** */
+
 #include "cgi/CgiHandler.hpp"
 #include "stringUtils.hpp"
 #include "headerUtils.hpp"
@@ -402,6 +414,8 @@ bool CgiHandler::reapChild(bool blocking)
  * El cgi_tester oficial exige que PATH_INFO exista y coincida con la ruta
  * de REQUEST_URI (sin la query), por eso PATH_INFO lleva la ruta completa
  * del recurso y no solo el trozo que va despues del script.
+ * request contiene las cabeceras a reenviar y el ID de sesión validado.
+ * Devuelve las variables que se entregarán al intérprete.
  */
 std::vector<std::string> CgiHandler::buildEnv(const Request &request) const
 {
@@ -459,6 +473,8 @@ std::vector<std::string> CgiHandler::buildEnv(const Request &request) const
 	env.push_back("SERVER_NAME=" + serverName);
 	env.push_back("SERVER_PORT=" + serverPort);
 	env.push_back("SERVER_SOFTWARE=webserv/1.0");
+	if (!request.sessionId.empty())
+		env.push_back("WEBSERV_SESSION_ID=" + request.sessionId);
 
 	if (!request.body.empty())
 	{

@@ -35,6 +35,7 @@ from suites_cgi import (
     suite_upload,
 )
 from suites_extra import suite_browser, suite_http_errors, suite_stress
+from suites_session import suite_session_restart, suite_sessions
 
 
 class ServerProcess:
@@ -45,12 +46,15 @@ class ServerProcess:
         self.proc = None
         self.log_file = None
 
-    def start(self):
-        """Arranca webserv y espera a que escuche en los puertos de prueba."""
+    def start(self, debug=False):
+        """Arranca webserv con depuración opcional y espera a que escuche."""
         binary = self.env.repo_root / "webserv"
         if not binary.exists():
             raise RuntimeError(f"no existe el binario {binary}; ejecuta 'make' primero")
         self.log_file = open(self.env.log_path, "wb")
+        process_env = os.environ.copy()
+        if debug:
+            process_env["WEBSERV_DEBUG"] = "1"
         self.proc = subprocess.Popen(
             [str(binary), str(self.env.config_path)],
             cwd=str(self.env.repo_root),
@@ -58,6 +62,7 @@ class ServerProcess:
             stdout=self.log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=process_env,
         )
         pending = [
             ("127.0.0.1", self.env.port_a),
@@ -166,7 +171,9 @@ def main():
         suite_upload(runner, env)
         suite_browser(runner, env)
         suite_http_errors(runner, env)
+        suite_sessions(runner, env)
         suite_stress(runner, env)
+        suite_session_restart(runner, env, server)
         all_ok = runner.summary()
         exit_code = 0 if all_ok else 1
     except Exception as exc:

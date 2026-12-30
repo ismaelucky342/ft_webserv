@@ -3,10 +3,10 @@
 /*                                                        :::      ::::::::   */
 /*   Server.cpp                                         :+:      :+:    :+:   */
 /*                                                    +:+ +:+         +:+     */
-/*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
+/*   By: ide-dieg <ide-dieg@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/10/28 18:43:58 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/23 16:48:51 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/30 17:40:42 by ide-dieg         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -30,15 +30,15 @@
 #include "colors.hpp"
 #include "stringUtils.hpp"
 #include "pathUtils.hpp"
+#include "session/cookieUtils.hpp"
 #include "signals.hpp"
 #include "server/constants.hpp"
 
 /**
- * Constructor for the Server class.
- * 
- * @param config The configuration object containing server settings.
+ * Construye los sockets de escucha a partir de las configuraciones y acota el almacén de sesiones.
  */
 Server::Server(const std::vector<Config> &configs)
+	: _sessions(SESSION_CAPACITY, SESSION_IDLE_SECONDS)
 {
 	for (size_t i = 0; i < configs.size(); ++i)
 	{
@@ -121,7 +121,7 @@ Server::~Server()
 }
 
 /**
- * Starts the server and enters the main loop to handle incoming connections and requests.
+ * Inicia los sockets, registra la fuente de IDs en poll y ejecuta el bucle de eventos.
  */
 void Server::start()
 {
@@ -130,6 +130,10 @@ void Server::start()
 			.startServerSocket();
 
 	initPoll();
+	if (_sessionIds.openSource())
+		addPollFd(_sessionIds.getFd(), 0);
+	else
+		std::cerr << "Fuente aleatoria de sesiones no disponible" << std::endl;
 	runLoop();
 }
 
@@ -158,7 +162,8 @@ void Server::initPoll()
 }
 
 /**
- * Main loop of the server that waits for events on the monitored file descriptors and handles them accordingly.
+ * Atiende eventos de clientes, CGI y la fuente de IDs con un único poll.
+ * Al terminar cada vuelta limpia los recursos y las sesiones caducadas.
  */
 void Server::runLoop()
 {
@@ -169,6 +174,7 @@ void Server::runLoop()
 			printPollFds();
 		size_t fdsSize = _pollFds.size(); // Guardo el tamaño del vector de pollfd antes de entrar en el bucle, porque si aceptamos un nuevo cliente, el tamaño del vector aumentará y así evitamos recorrer los nuevos elementos añadidos en esta vuelta del bucle, que no tienen eventos pendientes y que podrían causar problemas.
 		int pollCount = poll(_pollFds.data(), fdsSize, POLL_TIMEOUT); //Activamos el Poll para que empiece a escuchar los eventos. Parametros: array de pollfd, número de fds, timeout (-1 = infinito, 1000 = 1 segundo). Lo ponemos a 1 segundo para que el poll no se quede bloqueado indefinidamente y podamos salir del bucle si g_running se pone a 0 (SIGINT), además de para poder revisar timeouts de clientes.
+		short sessionSourceEvents = 0;
 		DEBUG_OUT << "poll() returned " << pollCount << std::endl;
 		if (::debug::enabled())
 			printPollFds();
@@ -185,6 +191,11 @@ void Server::runLoop()
 			struct pollfd pfd = _pollFds[i]; // Hacemos copia local para evitar problemas de invalidacion de referencias (cuando un vector crece, puede mover toda la info a un nuevo bloque y esto invalida los punteros y referencias.) Estp puede ocurrir al aceptar nuevos clientes y añadirlos al vector. La copia local hace que como no tenemos que modificar nada de esa copia, nos evite el rpblema de la referencia.
 			if (pfd.fd == -1 || pfd.revents == 0) // Si el fd es -1, significa que es un elemento inválido (ya no lo estamos escuchando). Si revents es 0, significa que no hay eventos pendientes en este fd. En ambos casos, pasamos al siguiente elemento.
 				continue;
+			if (pfd.fd == _sessionIds.getFd())
+			{
+				sessionSourceEvents = pfd.revents;
+				continue;
+			}
 			ServerSocket *serverSocket = getServerSocketByFd(pfd.fd);
 			// 1. Fds de un CGI en curso (stdin/stdout del proceso hijo).
 			int cgiClientFd = -1;
@@ -242,6 +253,9 @@ void Server::runLoop()
 					disconnectClient(i, true);
 			}
 		}
+		if (sessionSourceEvents)
+			handleSessionSourceEvent(sessionSourceEvents);
+		_sessions.purgeExpired(std::time(NULL));
 		checkClientTimeouts(); // desconecta clientes inactivos (usa removeClient).
 		checkCgiTimeouts(); // mata los CGI que superen el timeout y responde 504 al cliente.
 		checkCgiProcesses(); // Recoge sin bloquear los procesos CGI que ya no están asociados a un cliente.
@@ -353,10 +367,8 @@ void Server::acceptClient(ServerSocket &serverSocket)
 }
 
 /**
- * Reads data from a client socket and processes the request if complete.
- * 
- * @param clientSocket The socket connected to the client.
- * @return false if the client has to be disconnected due to a client side disconnection or an error occurred, true otherwise.
+ * Lee del socket del cliente y procesa la petición si está completa.
+ * Devuelve false al terminar la conexión o fallar la lectura.
  */
 bool Server::readFromClient(int clientSocket)
 {
@@ -377,7 +389,6 @@ bool Server::readFromClient(int clientSocket)
 		return false;
 	}
 	client.setLastActivity(time(NULL)); // Actualizamos el tiempo de la última actividad del cliente para poder manejar timeouts de clientes inactivos.
-	DEBUG_OUT << "Request received: "; DEBUG_OUT.write(buffer, bytes); DEBUG_OUT << std::endl; //Linea para mostrar por pantalla la peticion y poder entenderla. IMP: luego podemos quitarla.
 	client.getRecvBuffer().append(buffer, bytes); //Añadimos lo que hemos leido al buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar la peticion en varios paquetes y tenemos que ir acumulando todo hasta tener la peticion completa.
 
 	// Si este cliente tiene un CGI en curso no procesamos otra peticion hasta que
@@ -487,10 +498,8 @@ Client &Server::getClient(int clientSocket)
 }
 
 /**
- * Disconnects a client from the server by its index in the poll structure, closing the socket and removing it from the poll structure.
- * 
- * @param index The index of the client in the poll structure.
- * @param doClose Whether to close the socket.
+ * Retira al cliente identificado por su índice en poll y cancela el trabajo pendiente.
+ * Cierra su socket si doClose es true.
  */
 void Server::disconnectClient(size_t index, bool doClose)
 {
@@ -502,6 +511,7 @@ void Server::disconnectClient(size_t index, bool doClose)
 	_pollFds[index].fd = -1;
 
 	cleanupCgi(fd); // Si este cliente tenia un CGI en curso, lo matamos y limpiamos sus fds del poll.
+	_waitingForSession.erase(fd);
 
 	std::map<int, Client>::iterator it = _clients.find(fd);
 	if (it != _clients.end())
@@ -593,17 +603,13 @@ void Server::checkClientTimeouts()
 }
 
 /**
- * Processes the next HTTP request from a client's receive buffer.
- * 
- * @param clientSocket The socket connected to the client.
- * @return True if a complete request was processed, false otherwise.
+ * Valida la siguiente petición recibida por el socket y la entrega al despachador.
+ * Devuelve false si faltan bytes y true si se ha despachado, diferido o respondido con error.
  */
 bool Server::processNextRequest(int clientSocket)
 {
 	Client &client = getClient(clientSocket);
 	HTTPRequestParser parser;
-	int fileFd = -1;
-	size_t fileSize = 0;
 	const Config *config = NULL; // Puntero que nos señalará al config a usar para esa peticion con comprobación de validez de uso para el host y la interfaz/puerto del socket del cliente. Comprobamos que el config sea utilizable por el cliente de la petición para no dar acceso a directorios Prohibidos.
 
 	size_t headersEnd = parser.getHeadersEnd(client.getRecvBuffer());
@@ -645,37 +651,53 @@ bool Server::processNextRequest(int clientSocket)
 			body = "";
 		}
 		parser.parseNormalizedBody(client.getRequest(), body); //Guardamos el body de la peticion ya normalizado en el objeto HTTPRequest del cliente.
-		if (::debug::enabled())
-			DEBUG_OUT << "Request complete: " << std::endl << client.getRecvBuffer().substr(0, requestEnd) << std::endl;
-		client.getRecvBuffer().erase(0, requestEnd); //Eliminamos la primera peticion completa del buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar varias peticiones en un solo paquete y tenemos que ir procesando una a una.
-		DEBUG_OUT << "Resto del recvBuffer: " << std::endl << client.getRecvBuffer() << std::endl;
-		client.getRequest().print();
-		updateClientKeepAlive(client); // Establecemos si la conexión es persistente o no según los headers de la petición y la versión del protocolo.
-
-		if (tryStartCgi(client, config)) // Si la petición va dirigida a un CGI, arrancamos el proceso y dejamos la respuesta pendiente hasta que termine (se gestiona en el poll).
-			return true;
-
-		HTTPResponse response = handleRequest(client.getRequest(), config, fileFd, fileSize); //Manejamos la peticion y generamos la respuesta correspondiente. Esto implica leer el fichero solicitado, generar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
-		prepareResponseForSending(client, response, fileFd, fileSize); //Preparamos la respuesta para ser enviada al cliente. Esto implica serializar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
-		DEBUG_OUT << "---------Response serialized:" << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
-		setPollEvent(clientSocket, POLLOUT); // Cambiamos el evento a POLLOUT para que el poll nos avise cuando el socket del cliente esté listo para que le enviemos datos.
+		client.getRecvBuffer().erase(0, requestEnd);
+		updateClientKeepAlive(client);
+		client.setConfig(config);
+	}
+	catch (const HTTPException &e)
+	{
+		queueRequestError(client, e, config);
 		return true;
+	}
+
+	processReadyRequest(client);
+	return true;
+}
+
+/** Resuelve la sesión y despacha la petición completa del cliente cuando esté lista. */
+void Server::processReadyRequest(Client &client)
+{
+	const Config *config = client.getConfig();
+	int fileFd = -1;
+	size_t fileSize = 0;
+	try
+	{
+		if (!resolveSession(client) || tryStartCgi(client, config))
+			return;
+
+		HTTPResponse response = handleRequest(client.getRequest(), config, fileFd, fileSize);
+		prepareResponseForSending(client, response, fileFd, fileSize);
+		setPollEvent(client.getFd(), POLLOUT);
 	}
 	catch (const HTTPException &e)
 	{
 		if (fileFd != -1)
-		{
 			close(fileFd);
-			fileFd = -1;
-		}
-		HTTPResponse response = createErrorResponse(e, config, fileFd, fileSize); // Si ocurre una excepción HTTP (por ejemplo, un error de parseo de la solicitud), generamos una respuesta de error correspondiente y la enviamos al cliente.
-		prepareResponseForSending(client, response, fileFd, fileSize); //Preparamos la respuesta para ser enviada al cliente. Esto implica serializar la cabecera de la respuesta y el cuerpo de la respuesta o el fd del fichero a leer.
-		DEBUG_OUT << "---------Response serialized in HTTP error management:  " << std::endl << client.getSendBuffer() << std::endl; //IMP DEBUGGER Linea para mostrar por pantalla la respuesta y poder entenderla. IMP: luego podemos quitarla.
-		if (e.getCloseConnection()) // Si la petición no se ha consumido completamente, cerramos la conexión para evitar interpretar los datos pendientes como una nueva petición.
-			client.setKeepAlive(false);
-		setPollEvent(clientSocket, POLLOUT);
-		return true;
+		queueRequestError(client, e, config);
 	}
+}
+
+/** Prepara el error HTTP de la petición, aplicando la página del servidor virtual si existe. */
+void Server::queueRequestError(Client &client, const HTTPException &error, const Config *config)
+{
+	int fileFd = -1;
+	size_t fileSize = 0;
+	HTTPResponse response = createErrorResponse(error, config, fileFd, fileSize);
+	prepareResponseForSending(client, response, fileFd, fileSize);
+	if (error.getCloseConnection())
+		client.setKeepAlive(false);
+	setPollEvent(client.getFd(), POLLOUT);
 }
 
 /**
@@ -1198,8 +1220,19 @@ HTTPResponse Server::createFileResponse(const std::string &srcPath, size_t fileS
 	return response;
 }
 
-void Server::prepareResponseForSending(Client &client, const HTTPResponse &response, int &fileFd, size_t fileSize)
+/**
+ * Añade las cabeceras de sesión y serializa la respuesta en el buffer del cliente.
+ * Si fileFd referencia un archivo de fileSize bytes, lo transfiere al cliente o lo cierra para HEAD.
+ * fromCgi marca respuestas que pudieron usar el ID y requieren no-store.
+ */
+void Server::prepareResponseForSending(Client &client, HTTPResponse &response, int &fileFd, size_t fileSize, bool fromCgi)
 {
+	const std::string &cookie = client.getSessionCookie();
+	if (!cookie.empty())
+		response.addHeader("Set-Cookie", cookie);
+	if (!cookie.empty() || (fromCgi && !client.getSessionId().empty()))
+		response.addHeader("Cache-Control", "no-store");
+
 	// En una respuesta a HEAD no se envía body, pero sí las mismas cabeceras que enviaría GET (incluido Content-Length).
 	if (client.getRequest().getMethod() == HEAD)
 	{
@@ -1254,7 +1287,7 @@ std::string Server::getAllowedMethods(const Location *location) const
  * runLoop() lo vigila con poll() hasta que termine (asi el servidor nunca se
  * bloquea esperando al script).
  *
- * @param client El cliente de la peticion (su HTTPRequest ya esta parseada).
+ * @param client El cliente con la petición parseada y su sesión resuelta.
  * @param config La configuracion valida para este cliente.
  * @return true si se ha arrancado un CGI (la respuesta queda pendiente),
  *         false si la peticion no es CGI y debe seguir el flujo normal.
@@ -1314,6 +1347,14 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 	cgiRequest.contentType = request.getHeader("Content-Type");
 	cgiRequest.body = request.getBody();
 	cgiRequest.headers = request.getHeaders();
+	cgiRequest.sessionId = client.getSessionId();
+	std::map<std::string, std::string>::iterator cookies = cgiRequest.headers.find("cookie");
+	if (cookies != cgiRequest.headers.end())
+	{
+		cookies->second = cookieUtils::withoutReservedCookies(cookies->second);
+		if (cookies->second.empty())
+			cgiRequest.headers.erase(cookies);
+	}
 
 	CgiHandler *cgi = new CgiHandler();
 	if (!cgi->start(cgiRequest, effectiveConfig.cgiExecutable))
@@ -1326,7 +1367,6 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 	}
 
 	_cgiHandlers[client.getFd()] = cgi;
-	client.setConfig(config); // Lo guardamos para que los errores del CGI (fuera ya de processNextRequest) puedan usar error_page.
 	// Mientras corre el CGI no leemos mas del cliente: lo que envie se queda en el
 	// buffer del socket y TCP le frena (backpressure), sin que crezca recvBuffer.
 	// poll() sigue avisando de POLLHUP/POLLERR. Al terminar el CGI se pasa a POLLOUT
@@ -1532,7 +1572,7 @@ void Server::finishCgi(int clientFd)
 		return; // El cliente se ha desconectado mientras corria el CGI.
 	int fileFd = -1;
 	clientIt->second.setLastActivity(time(NULL)); // El timeout del cliente vuelve a contar desde aqui (mientras corria el CGI no se aplicaba).
-	prepareResponseForSending(clientIt->second, response, fileFd, 0);
+	prepareResponseForSending(clientIt->second, response, fileFd, 0, true);
 	setPollEvent(clientFd, POLLOUT);
 }
 
@@ -1562,7 +1602,7 @@ void Server::sendCgiError(int clientFd, const HTTPException &e)
 	size_t fileSize = 0;
 	HTTPResponse response = createErrorResponse(e, client.getConfig(), fileFd, fileSize);
 	client.setLastActivity(time(NULL)); // El timeout del cliente vuelve a contar desde aqui (mientras corria el CGI no se aplicaba).
-	prepareResponseForSending(client, response, fileFd, fileSize);
+	prepareResponseForSending(client, response, fileFd, fileSize, true);
 	if (e.getCloseConnection())
 		client.setKeepAlive(false);
 	setPollEvent(clientFd, POLLOUT);
@@ -1638,6 +1678,7 @@ void Server::checkCgiProcesses()
  * Separa la salida del CGI en cabeceras + body y construye la HTTPResponse.
  * Si el script manda "Status: NNN ..." se usa ese codigo; si no, 200 OK.
  * El Content-Length siempre se recalcula con el body real.
+ * Devuelve las cabeceras del CGI sin permitir que escriba cookies de sesión nativas.
  */
 HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 {
@@ -1676,6 +1717,8 @@ HTTPResponse Server::buildCgiResponse(CgiHandler &cgi)
 			continue;
 		}
 		if (key == "content-length") // No nos fiamos del que diga el script: lo recalculamos.
+			continue;
+		if (key == "set-cookie" && cookieUtils::setsReservedCookie(it->second))
 			continue;
 		if (key == "content-type" || key == "location") // Campos unicos (si se repiten, CgiHandler ya ha comprobado que es con el mismo valor).
 		{

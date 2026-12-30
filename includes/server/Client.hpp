@@ -3,10 +3,10 @@
 /*                                                        :::      ::::::::   */
 /*   Client.hpp                                         :+:      :+:    :+:   */
 /*                                                    +:+ +:+         +:+     */
-/*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
+/*   By: ide-dieg <ide-dieg@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/15 12:14:40 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/16 19:18:41 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/30 18:32:52 by ide-dieg         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -33,7 +33,9 @@ private:
 	int _fileFd; // Descriptor del archivo que se está enviando al cliente, si es que se está enviando un archivo.
 	size_t _fileBytesRemaining; // Cantidad de bytes restantes por enviar del archivo que se está enviando al cliente, si es que se está enviando un archivo.
 	HTTPRequest _request;
-	const Config *_config; // Config del servidor virtual de la petición en curso. Se guarda al lanzar un CGI para poder aplicar error_page cuando el CGI falla (ya fuera de processNextRequest).
+	const Config *_config; // Config del servidor virtual de la petición completa en curso.
+	std::string _sessionId;
+	std::string _sessionCookie; // Valor de Set-Cookie pendiente, si se ha creado una sesión.
 
 	Client &operator=(const Client &other);
 
@@ -65,10 +67,13 @@ public:
 	const HTTPRequest &getRequest() const;
 
 	const Config *getConfig() const;
+	const std::string &getSessionId() const;
+	const std::string &getSessionCookie() const;
 
 	// Setters / acciones
 	void setKeepAlive(bool keepAlive);
 	void setConfig(const Config *config);
+	void setSession(const std::string &id, const std::string &cookie);
 	void setLastActivity(time_t lastActivity);
 
 	void addBytesSent(size_t bytes);

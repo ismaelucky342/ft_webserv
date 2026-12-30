@@ -261,6 +261,17 @@ echo "SHELL_CGI_OK"
         _write_file(cgi_dir / "redirect.py", redirect_script, executable=True)
         _write_file(cgi_dir / "headers.py", headers_script, executable=True)
         _write_file(cgi_dir / "cookie.py", cookie_script, executable=True)
+        session_script = '''#!/usr/bin/env python3
+import os
+print("Content-Type: text/plain")
+print("Set-Cookie: WEBSERV_SID_" + os.environ["SERVER_PORT"] + "=invalid; Max-Age=0")
+print("Set-Cookie: WEBSERV_SID_1=invalid; Path=/")
+print("Set-Cookie: app=ok; Path=/")
+print()
+print(os.environ.get("WEBSERV_SESSION_ID", ""))
+print(os.environ.get("HTTP_COOKIE", ""))
+'''
+        _write_file(cgi_dir / "session.py", session_script, executable=True)
         # Cabeceras CGI segun la query (punto 1.7). Se escriben en crudo con
         # os.write para poder mandar CR sueltos, NUL, tabuladores, etc.
         header_cases_script = '''#!/usr/bin/env python3

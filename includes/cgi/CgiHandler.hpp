@@ -1,22 +1,12 @@
 /* ************************************************************************** */
 /*                                                                            */
-/*   CgiHandler.hpp                                                          */
-/*                                                                            */
-/*   Este modulo lo hice autocontenido a proposito: todavia no depende de   */
-/*   Config ni de HTTPRequest, para poder terminarlo e integrarlo mas       */
-/*   tarde sin pisar el trabajo de mis compis en esas otras partes.         */
-/*                                                                            */
-/* ************************************************************************** */
-
-/* ************************************************************************** */
-/*                                                                            */
 /*                                                        :::      ::::::::   */
 /*   CgiHandler.hpp                                     :+:      :+:    :+:   */
 /*                                                    +:+ +:+         +:+     */
-/*   By: ismherna <ismherna@student.42madrid.com    +#+  +:+       +#+        */
+/*   By: ide-dieg <ide-dieg@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/03 15:25:37 by ismherna          #+#    #+#             */
-/*   Updated: 2026/07/28 00:00:00 by ismherna         ###   ########.fr       */
+/*   Updated: 2026/12/30 17:56:13 by ide-dieg         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -74,6 +64,7 @@ public:
 		std::string remoteAddr;					  // ip del cliente
 		std::string contentType;					  // Content-Type del body, si lo hay
 		std::string body;							  // body completo, ya des-chunkeado si aplica
+		std::string sessionId;					  // ID resuelto por Webserv, vacío si no hay sesión
 		std::map<std::string, std::string> headers; // resto de headers HTTP
 	};
 

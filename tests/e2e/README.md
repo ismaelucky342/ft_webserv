@@ -14,7 +14,7 @@ Desde la raíz del repositorio:
 make test
 ```
 
-El target compila `webserv` si hace falta (`make test: $(NAME)`) y ejecuta
+El target compila `webserv` si hace falta, ejecuta `make test-session` y arranca
 `tests/e2e/run.py`. El tester:
 
 1. Crea un entorno temporal aislado con fixtures (`YoupiBanane`, scripts CGI,
@@ -62,11 +62,13 @@ el detalle de las pruebas fallidas.
 | `PRUEBA POST CGI` | POST con `Content-Length`, `chunked`, `cgi_tester` con body pequeño/grande (200 KB), cabecera especial y `youpla.bla`. |
 | `PRUEBA DELETE` | DELETE permitido (204), no permitido (405 + `Allow`) e inexistente (404). |
 | `PRUEBA CGI ERRORES` | Script CGI con error (500), bucle infinito (504) y servidor vivo después. |
-| `PRUEBA BONUS` | Flujo de cookies/sesión (`Set-Cookie`/`Cookie`) y múltiples sistemas CGI (Python, shell y `cgi_tester`). |
+| `PRUEBA BONUS` | Cookies de aplicación y múltiples sistemas CGI (Python, shell y `cgi_tester`). |
 | `PRUEBA SUBIDA` | Subida de un fichero con POST y recuperación con GET. |
 | `PRUEBA NAVEGADOR` | `autoindex`, redirección 301, `Content-Type`/`Content-Length`, keep-alive + pipelining y HTTP/1.0. |
 | `PRUEBA ERRORES HTTP` | Método desconocido (501), petición malformada (400), HTTP/1.1 sin `Host` (400) y servidor vivo. |
+| `PRUEBA SESIONES` | Alta y reutilización, sustitución de cookies inválidas, aislamiento, lectura desde CGI, peticiones fragmentadas, pipelining y expulsión al alcanzar el límite en RAM. |
 | `PRUEBA STRESS` | Concurrencia ligera con disponibilidad >= 99,5 %, memoria residente estable, `siege -b` real en dos rondas consecutivas y servidor vivo. |
+| `PRUEBA REINICIO DE SESIONES` | Pérdida de sesiones tras reiniciar Webserv y ausencia de IDs en el registro de depuración. |
 
 ## Requisitos y notas
 
