@@ -647,7 +647,7 @@ bool Server::processNextRequest(int clientSocket)
 		parser.parseNormalizedBody(client.getRequest(), body); //Guardamos el body de la peticion ya normalizado en el objeto HTTPRequest del cliente.
 		if (::debug::enabled())
 			DEBUG_OUT << "Request complete: " << std::endl << client.getRecvBuffer().substr(0, requestEnd) << std::endl;
-		client.getRecvBuffer().erase(0, requestEnd); //Eliminamos la primera peticion completa del buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar varias peticiones en un solo paquete y tenemos que ir procesando una a una.
+		std::string(client.getRecvBuffer(), requestEnd).swap(client.getRecvBuffer()); // Nos quedamos solo con lo que hay a partir de requestEnd. Usamos swap con un temporal en vez de erase() porque erase() no libera la memoria reservada. Eliminamos la primera peticion completa del buffer de recepcion del cliente. Esto es importante porque el cliente puede enviar varias peticiones en un solo paquete y tenemos que ir procesando una a una.
 		DEBUG_OUT << "Resto del recvBuffer: " << std::endl << client.getRecvBuffer() << std::endl;
 		client.getRequest().print();
 		updateClientKeepAlive(client); // Establecemos si la conexión es persistente o no según los headers de la petición y la versión del protocolo.
@@ -1312,7 +1312,7 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 	cgiRequest.serverProtocol = request.getVersion();
 	cgiRequest.remoteAddr = getPeerAddress(client.getFd());
 	cgiRequest.contentType = request.getHeader("Content-Type");
-	cgiRequest.body = request.getBody();
+	client.getRequest().swapBody(cgiRequest.body); // El body pasa al CGI sin copiarse: a partir de aqui request.getBody() esta vacio.
 	cgiRequest.headers = request.getHeaders();
 
 	CgiHandler *cgi = new CgiHandler();

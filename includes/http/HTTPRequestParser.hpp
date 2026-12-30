@@ -16,7 +16,7 @@ public:
 	void parseHeaders(HTTPRequest& request, const std::string& rawRequest);
 	bool parseContentLengthBody(const std::string &buffer, size_t bodyStart, size_t bodyLength, size_t &requestEnd, std::string &body);
 	bool parseChunkedBody(const std::string &buffer, size_t bodyStart, const size_t maxBodySize, size_t &requestEnd, std::string &body);
-	void parseNormalizedBody(HTTPRequest& request, const std::string& rawBody);
+	void parseNormalizedBody(HTTPRequest& request, std::string& body);
 	size_t getHeadersEnd(const std::string &buffer);
 	
 	private:

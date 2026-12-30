@@ -34,6 +34,7 @@ public:
 	void setHeader(const std::string &key, const std::string &value);
 	void setBodyParsed(bool parsed);
 	void setBody(const std::string &newBody);
+	void swapBody(std::string &other);
 
 	void print() const; // Method to print the HTTPRequest object for debugging purposes
 	void reset();

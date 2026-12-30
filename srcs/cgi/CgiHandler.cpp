@@ -28,7 +28,7 @@ CgiHandler::~CgiHandler()
  * dentro de cada rama del fork lo delego en runChild()/setupParent() para
  * no tener una funcion gigante donde cuesta ver que hace cada rama.
  */
-bool CgiHandler::start(const Request &request, const std::string &interpreterPath)
+bool CgiHandler::start(Request &request, const std::string &interpreterPath)
 {
 	int inPipe[2];	// padre escribe -> hijo lee (stdin del hijo)
 	int outPipe[2]; // hijo escribe -> padre lee (stdout del hijo)
@@ -127,7 +127,7 @@ void CgiHandler::runChild(const Request &request, const std::string &interpreter
  * no bloqueante (asi lo exige el subject para cualquier fd que pase por
  * poll()) y dejo el objeto listo para que el server lo integre en su loop.
  */
-bool CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request)
+bool CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], Request &request)
 {
 	close(inPipe[0]);
 	close(outPipe[1]);
@@ -141,7 +141,7 @@ bool CgiHandler::setupParent(pid_t childPid, int inPipe[2], int outPipe[2], cons
 	if (fcntl(_stdoutFd, F_SETFL, O_NONBLOCK) == -1)
 		return false;
 
-	_pendingBody = request.body;
+	_pendingBody.swap(request.body); // Me quedo con el body sin copiarlo: request.body queda vacio.
 	_bodyBytesSent = 0;
 	_state = RUNNING;
 	_startTime = time(NULL);

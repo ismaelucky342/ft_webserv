@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/07 14:54:36 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/06 11:52:51 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/30 18:13:33 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -272,6 +272,17 @@ void HTTPRequest::setHeader(const std::string &key, const std::string &value)
 void HTTPRequest::setBody(const std::string &newBody)
 {
 	_body = newBody;
+}
+
+/**
+ * Swaps the body of the request with another string, without copying the data.
+ * It exchanges the memory addresses of the two strings, Avoiding unnecessary copying and improving performance.
+ * ALERT: Use it carefully, only when the body in request wont be used anymore, because it will be left empty after the swap.
+ * @param other The string to swap with the request body.
+ */
+void HTTPRequest::swapBody(std::string &other)
+{
+	_body.swap(other);
 }
 
 /**

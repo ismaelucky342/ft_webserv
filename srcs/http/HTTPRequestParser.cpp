@@ -130,7 +130,7 @@ bool HTTPRequestParser::parseContentLengthBody(const std::string &buffer, size_t
 		DEBUG_OUT << "Request length not complete yet." << std::endl;
 		return false;
 	}
-	body = buffer.substr(bodyStart, requestEnd - bodyStart); //Obtenemos la subcadena del body de la peticion, ya que hemos comprobado que hemos recibido todo el body.
+	body.assign(buffer, bodyStart, requestEnd - bodyStart); //Copiamos directamente en body (sin el temporal que crearia substr) la parte del body de la peticion, ya que hemos comprobado que hemos recibido todo el body.
 	return true;
 }
 
@@ -162,14 +162,14 @@ bool HTTPRequestParser::parseChunkedBody(const std::string &buffer, size_t bodyS
  * Parses the normalized body of the HTTP request after it's been processed through Chunked or content-length parsing.
  * 
  * request: The HTTPRequest object to populate.
- * body: The body string to parse.
+ * body: The body string to parse. Its content is moved into the request without copying it, so it is left empty.
  */
-void HTTPRequestParser::parseNormalizedBody(HTTPRequest& request, const std::string& body)
+void HTTPRequestParser::parseNormalizedBody(HTTPRequest& request, std::string& body)
 {
 	if (request.isBodyParsed())
 		return ; // Si el body ya ha sido parseado, no hacemos nada.
 
-	request.setBody(body);
+	request.swapBody(body); // El body pasa a la request sin copiarse.
 	request.setBodyParsed(true); // Marcamos que el body ha sido parseado correctamente.
 }
 

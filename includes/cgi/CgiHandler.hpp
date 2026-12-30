@@ -83,7 +83,8 @@ public:
 	// Lanzo el proceso CGI. interpreterPath puede venir vacio si el script
 	// es autoejecutable (shebang). Si falla el setup tras fork, devuelve false
 	// con estado TERMINATING para que el caller conserve el handler y lo recoja.
-	bool start(const Request &request, const std::string &interpreterPath);
+	// Se queda con el body sin copiarlo: request.body esta vacio al volver.
+	bool start(Request &request, const std::string &interpreterPath);
 
 	// fd de escritura hacia el stdin del CGI (lo uso para mandar el body en POST).
 	// Devuelvo -1 si el CGI no ha arrancado o ya no queda body pendiente.
@@ -170,7 +171,7 @@ private:
 	// Codigo que se ejecuta unicamente en el proceso padre justo despues
 	// del fork: cierra los extremos de los pipes que no le corresponden,
 	// pone los suyos en no bloqueante y deja el objeto listo para el poll().
-	bool setupParent(pid_t childPid, int inPipe[2], int outPipe[2], const Request &request);
+	bool setupParent(pid_t childPid, int inPipe[2], int outPipe[2], Request &request);
 
 	void closeStdout();
 	bool reapChild(bool blocking = false);
