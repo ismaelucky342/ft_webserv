@@ -322,7 +322,7 @@ def suite_cgi_errors(runner, env):
 
 
 def suite_bonus(runner, env):
-    """Bonuses de la hoja: cookies/sesión y múltiples sistemas CGI."""
+    """Comprueba las cookies de aplicación y los distintos intérpretes CGI."""
     runner.start_section("PRUEBA BONUS", colors.YELLOW)
 
     def test_cookie_session():
@@ -355,7 +355,7 @@ def suite_bonus(runner, env):
             return "múltiples sistemas CGI: Python, shell y cgi_tester"
         return "múltiples sistemas CGI: Python y shell (cgi_tester no presente)"
 
-    runner.check("sistema de cookies/sesión funcional", test_cookie_session)
+    runner.check("cookies de aplicación del CGI", test_cookie_session)
     runner.check("soporte de múltiples tipos de CGI", test_multiple_cgi_systems)
 
 
@@ -438,9 +438,11 @@ def suite_headers(runner, env):
         return [value for key, value in response.raw_headers if key.lower() == name]
 
     def test_cgi_set_cookie():
+        """Comprueba las cabeceras de aplicación aunque Webserv emita otra cookie."""
         response = cgi_case("cookies")
         require_status(response, 200)
-        cookies = raw_values(response, "set-cookie")
+        cookies = [value for value in raw_values(response, "set-cookie")
+                   if not value.startswith(f"WEBSERV_SID_{port}=")]
         require(cookies == ["a=1", "b=2"],
                 f"Set-Cookie recibidas: {cookies!r}; se esperaban dos líneas ['a=1', 'b=2']")
         return "varias Set-Cookie del CGI llegan cada una en su propia línea"

@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/15 12:42:34 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/30 18:55:46 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/30 21:03:55 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -30,17 +30,14 @@ Client::Client(int clientFd, const std::string &remoteAddr, ServerSocket &server
 }
 
 /**
- * Copy constructor for the Client class.
- * 
- * @param other The Client object to copy from.
- * @warning: ALERT: This copy constructor copies the file descriptor, which can lead to issues if both Client objects try to use or close the same socket. Use with caution.
- * @warning: It's used to create a new Client object while we add new clients to de clienst map in the Server class. Be careful when using this constructor in other contexts, It can lead to double closing of the same socket. Use the constructor with caution and ensure that the socket is managed properly to avoid resource leaks or undefined behavior.
+ * Copia el estado de other al insertar el cliente en el mapa de Server.
+ * El descriptor sigue bajo el control de Server y ambas copias referencian el mismo socket.
  */
 Client::Client(const Client &other)
 	: _fd(other._fd), _remoteAddr(other._remoteAddr), _serverSocket(other._serverSocket), _recvBuffer(other._recvBuffer), _keepAlive(other._keepAlive),
 	  _lastActivity(other._lastActivity), _sendBuffer(other._sendBuffer), _bytesSent(other._bytesSent),
 	   _fileFd(other._fileFd), _fileBytesRemaining(other._fileBytesRemaining), _request(other._request),
-	   _config(other._config)
+	   _config(other._config), _sessionId(other._sessionId), _sessionCookie(other._sessionCookie)
 {
 	DEBUG_OUT << BOLD_GREEN << "Client copy constructor called " << this << " from " << &other << RESET << std::endl;
 }
@@ -217,10 +214,7 @@ const HTTPRequest &Client::getRequest() const
 }
 
 /**
- * Get the virtual server configuration of the current request.
- * Only set while a CGI is running (see Server::tryStartCgi), NULL otherwise.
- *
- * @return A pointer to the Config, or NULL if none has been stored.
+ * Devuelve la configuración de la petición completa en curso, o NULL si aún no se ha guardado.
  */
 const Config *Client::getConfig() const
 {
@@ -228,14 +222,30 @@ const Config *Client::getConfig() const
 }
 
 /**
- * Store the virtual server configuration of the current request, so that
- * errors produced after leaving processNextRequest (CGI) can use error_page.
- *
- * @param config The configuration to store.
+ * Guarda la configuración de la petición para el despacho y los errores diferidos.
  */
 void Client::setConfig(const Config *config)
 {
 	_config = config;
+}
+
+/** Devuelve el ID resuelto para esta petición, o una cadena vacía antes de resolverlo. */
+const std::string &Client::getSessionId() const
+{
+	return _sessionId;
+}
+
+/** Devuelve el valor de Set-Cookie si se ha creado una sesión para esta petición. */
+const std::string &Client::getSessionCookie() const
+{
+	return _sessionCookie;
+}
+
+/** Asocia el ID y el valor opcional de Set-Cookie a la petición actual. */
+void Client::setSession(const std::string &id, const std::string &cookie)
+{
+	_sessionId = id;
+	_sessionCookie = cookie;
 }
 
 /**
@@ -321,9 +331,8 @@ void Client::clearRequest()
 }
 
 /**
- * Reset the client state, Only the attributes referring to the current request/response.
- * It restarts the state of a client when a request has been fully processed and the connection is still alive, so that it can be ready to process a new request.
- * It does not reset the file descriptor, server socket reference, or keep-alive status, as those are associated with the client connection itself and should persist across multiple requests.
+ * Limpia el estado de la petición y respuesta para reutilizar la conexión.
+ * La sesión guardada en Server conserva su ciclo de vida independiente.
  */
 void Client::reset()
 {
@@ -334,6 +343,8 @@ void Client::reset()
 	resetBytesSent();
 	clearRequest();
 	_config = NULL;
+	_sessionId.clear();
+	_sessionCookie.clear();
 }
 
 /**

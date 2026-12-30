@@ -1,9 +1,22 @@
+/* ************************************************************************** */
+/*                                                                            */
+/*                                                        :::      ::::::::   */
+/*   Server.hpp                                         :+:      :+:    :+:   */
+/*                                                    +:+ +:+         +:+     */
+/*   By: ide-dieg <ide-dieg@student.42madrid.com    +#+  +:+       +#+        */
+/*                                                +#+#+#+#+#+   +#+           */
+/*   Created: 2026/12/30 17:40:06 by ide-dieg          #+#    #+#             */
+/*   Updated: 2026/12/30 18:33:03 by ide-dieg         ###   ########.fr       */
+/*                                                                            */
+/* ************************************************************************** */
+
 #ifndef SERVER_HPP
 #define SERVER_HPP
 
 #include <poll.h>
 #include <vector>
 #include <map>
+#include <set>
 #include <string>
 #include "config/Config.hpp" //IMP: revisar si sobra algun include.
 #include "http/HTTPResponse.hpp"
@@ -15,6 +28,8 @@
 #include "server/ServerSocket.hpp"
 #include "config/EffectiveConfig.hpp"
 #include "cgi/CgiHandler.hpp"
+#include "session/SessionManager.hpp"
+#include "session/SessionIdGenerator.hpp"
 class Server
 {
 private:
@@ -24,6 +39,9 @@ private:
 	std::map<int, CgiHandler *> _cgiHandlers; // fd del cliente -> CGI en curso
 	std::vector<CgiHandler *> _cgiReapers; // CGI ya respondidos, desconectados o expirados que esperan ser recogidos
 	HTTPRequestParser _parser;
+	SessionManager _sessions;
+	SessionIdGenerator _sessionIds;
+	std::set<int> _waitingForSession;
 
 	Server(const Server &other); // Lo ponemos en privado para que no se pueda usar, ya que no tiene sentido tener dos servers con los mismos fds y la misma configuracion. Si se quiere duplicar un server hay que crear uno nuevo con el constructor de copia, que no copia los fds ni la configuracion, sino que crea un nuevo server con la misma configuracion.
 	Server &operator=(const Server &other); // Lo ponemos en privado para que no se pueda usar, ya que no tiene sentido tener dos servers con los mismos fds y la misma configuracion. Si se quiere duplicar un server hay que crear uno nuevo con el constructor de copia, que no copia los fds ni la configuracion, sino que crea un nuevo server con la misma configuracion.
@@ -44,6 +62,8 @@ private:
 	void checkClientTimeouts();
 	//Request handling
 	bool processNextRequest(int clientSocket);
+	void processReadyRequest(Client &client);
+	void queueRequestError(Client &client, const HTTPException &error, const Config *config);
 	bool processChunkedBody(Client &client, const Config *config, const size_t &headersEnd, size_t &requestEnd, std::string &body);
 	bool processContentLengthBody(Client &client, const Config *config, const size_t &headersEnd, size_t &requestEnd, std::string &body);
 	const Config *isValidConfig(const Config *config, int clientSocket);
@@ -54,6 +74,9 @@ private:
 	HTTPResponse handlePost(const HTTPRequest &request, const EffectiveConfig &effectiveConfig);
 	HTTPResponse handleDelete(const HTTPRequest &request, const EffectiveConfig &effectiveConfig);
 	bool isMethodAllowed(const HTTPRequest &request, const Location *location);
+	// Sesiones
+	bool resolveSession(Client &client);
+	void handleSessionSourceEvent(short events);
 	//CGI handling
 	bool tryStartCgi(Client &client, const Config *config);
 	CgiHandler *getCgiByFd(int fd, int &clientFd, bool &isStdin);
@@ -75,7 +98,7 @@ private:
 	HTTPResponse createRedirectResponse(HTTPStatus statusCode, const std::string &redirectTarget);
 	HTTPResponse createAutoIndexResponse(const std::string &srcPath, const std::string &requestPath);
 	HTTPResponse createFileResponse(const std::string &srcPath, size_t fileSize, int &fileFd);
-	void		 prepareResponseForSending(Client &client, const HTTPResponse &response, int &fileFd, size_t fileSize);
+	void		 prepareResponseForSending(Client &client, HTTPResponse &response, int &fileFd, size_t fileSize, bool fromCgi = false);
 	std::string getAllowedMethods(const Location *location) const;
 	//Vector of server sockets handling
 	ServerSocket *getServerSocketByFd(int fd);

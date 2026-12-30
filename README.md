@@ -19,6 +19,7 @@ Main features:
 - Archivos estáticos con `GET`, borrado con `DELETE` y subidas o ejecución de CGI
   con `POST`. `HEAD` devuelve las cabeceras de `GET`.
 - CGI/1.1 support (e.g. Python scripts) using non-blocking pipes.
+- Sesiones nativas en RAM, con cookie de sesión y acceso de lectura al ID desde CGI.
 - HTTP/1.0 and HTTP/1.1, keep-alive and pipelining, chunked request bodies,
   `Content-Length` bodies, client body size limits, client timeouts and
   directory autoindexing.
@@ -149,6 +150,11 @@ Mezcla casos del tester oficial, CGI y de la hoja de evaluación (configuración
 métodos, subidas, errores, redirecciones, virtual hosts y un stress ligero) y
 arranca/para su propio `webserv` con una configuración temporal. Guía completa
 en [`tests/e2e/README.md`](tests/e2e/README.md).
+
+## Documentación
+
+- [Sesiones en Webserv](docs/sesiones.md) explica el ciclo de vida, los límites y cómo probar una sesión con `curl`.
+- [Pruebas E2E](tests/e2e/README.md) describe las suites de integración y cómo ejecutarlas.
 
 ## Resources
 

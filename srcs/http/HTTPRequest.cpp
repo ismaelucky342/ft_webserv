@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/07 14:54:36 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/12/30 18:13:33 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/30 21:14:51 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -286,19 +286,15 @@ void HTTPRequest::swapBody(std::string &other)
 }
 
 /**
- * Prints the HTTPRequest object for debugging purposes.
+ * Muestra metadatos de depuración sin valores de cabeceras ni cuerpo.
  */
 void HTTPRequest::print() const
 {
 	DEBUG_OUT << BOLD_GREEN << "HTTPRequest values:" << RESET << std::endl;
 	DEBUG_OUT << "Method: " << _method << std::endl;
-	DEBUG_OUT << "Path: " << _path << std::endl;
-	// DEBUG_OUT << "Query String: " << _queryString << std::endl;
 	DEBUG_OUT << "Version: " << _version << std::endl;
-	DEBUG_OUT << "Headers:" << std::endl;
-	for (std::map<std::string, std::string>::const_iterator it = _headers.begin(); it != _headers.end(); ++it)
-		DEBUG_OUT << "  " << it->first << ": " << it->second << std::endl;
-	DEBUG_OUT << "Body: " << _body << std::endl;
+	DEBUG_OUT << "Cabeceras: " << _headers.size() << std::endl;
+	DEBUG_OUT << "Bytes del cuerpo: " << _body.size() << std::endl;
 }
 
 /**

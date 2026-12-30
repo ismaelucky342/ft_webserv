@@ -26,8 +26,13 @@ SRC_FILES	=	main.cpp \
 				signals.cpp \
 				server/Server.cpp \
 				server/ServerPost.cpp \
+				server/ServerSession.cpp \
 				server/ServerSocket.cpp \
 				server/Client.cpp \
+				session/Session.cpp \
+				session/SessionManager.cpp \
+				session/SessionIdGenerator.cpp \
+				session/cookieUtils.cpp \
 				config/BlockParser.cpp \
 				config/Config.cpp \
 				config/ConfigParser.cpp \
@@ -63,13 +68,15 @@ $(NAME): $(OBJ)
 	@echo -e "$(GREEN)Finished [$(NAME)]$(RESET)"
 
 #compile objects
-$(OBJ_DIR)%.o:$(SRC_DIR)%.cpp
+$(OBJ_DIR)%.o: $(SRC_DIR)%.cpp Makefile
 	@mkdir -p $(dir $@)
 	@echo -e "$(YELLOW)Compiling [$@]...$(RESET)"
-	@$(CC) $(CPPFLAGS) -I $(INC_DIR) -o $@ -c $<
+	@$(CC) $(CPPFLAGS) -MMD -MP -I $(INC_DIR) -o $@ -c $<
 	@printf "$(UP)$(CUT)"
 	@echo -e "$(GREEN)Finished [$@]$(RESET)"
 	@printf "$(UP)$(CUT)"
+
+-include $(OBJ:.o=.d)
 
 #clean rule
 clean:
@@ -94,8 +101,24 @@ PYTHON		?=	python3
 
 # tester e2e: mezcla tester oficial + CGI + hoja de evaluacion.
 # Arranca su propio webserv con una configuracion temporal y lo para al terminar.
-test: $(NAME)
+test: $(NAME) test-session
 	@$(PYTHON) tests/e2e/run.py
+
+# Pruebas unitarias de caducidad, cookies y generación de IDs.
+TEST_SESSION_OBJ = $(OBJ_DIR)tests/test_session.o
+TEST_SESSION_BIN = $(OBJ_DIR)tests/test_session.out
+
+$(TEST_SESSION_OBJ): tests/session/test_session.cpp Makefile
+	@mkdir -p $(dir $@)
+	@$(CC) $(CPPFLAGS) -MMD -MP -I $(INC_DIR) -o $@ -c $<
+
+-include $(TEST_SESSION_OBJ:.o=.d)
+
+$(TEST_SESSION_BIN): $(TEST_SESSION_OBJ) $(filter $(OBJ_DIR)session/%,$(OBJ)) $(OBJ_DIR)stringUtils.o
+	@$(CC) $(CPPFLAGS) $^ -o $@
+
+test-session: $(TEST_SESSION_BIN)
+	@./$(TEST_SESSION_BIN)
 
 #cgi standalone test (no depende de $(OBJ) ni toca objs/, para no interferir
 #con el resto del build mientras el CGI no esta integrado en el server)
@@ -113,4 +136,4 @@ clean-test-cgi:
 	@rm -f $(TEST_CGI_BIN)
 
 #phony
-.PHONY: all clean fclean re test test-cgi clean-test-cgi
+.PHONY: all clean fclean re test test-session test-cgi clean-test-cgi
