@@ -6,7 +6,7 @@
 /*   By: mvidal-h <mvidal-h@student.42madrid.com    +#+  +:+       +#+        */
 /*                                                +#+#+#+#+#+   +#+           */
 /*   Created: 2026/07/15 12:42:34 by mvidal-h          #+#    #+#             */
-/*   Updated: 2026/11/19 14:51:59 by mvidal-h         ###   ########.fr       */
+/*   Updated: 2026/12/30 18:55:46 by mvidal-h         ###   ########.fr       */
 /*                                                                            */
 /* ************************************************************************** */
 
@@ -298,6 +298,14 @@ void Client::clearSendBuffer()
  */
 void Client::clearRequest()
 {
+	// Truco del swap para liberar la memoria del body:
+	// "_request = HTTPRequest()" deja _body vacio (tamaño 0), pero el string conserva
+	// el bloque que tenia reservado (ej: 64 MB tras un upload grande), y con keep-alive
+	// seguiria ocupado hasta cerrar la conexion.
+	// Con el swap, emptyBody se queda con ese bloque y _body con una cadena vacia.
+	// Al salir de la funcion, emptyBody se destruye y el bloque se libera.
+	std::string emptyBody;
+	_request.swapBody(emptyBody);
 	_request = HTTPRequest();
 }
 
@@ -309,7 +317,9 @@ void Client::clearRequest()
 void Client::reset()
 {
 	closeFile();
-	clearSendBuffer();
+	// Mismo truco que en clearRequest(): clear() no liberaria la memoria reservada.
+	// No se hace en clearSendBuffer() porque se llama con cada bloque de un archivo.
+	std::string().swap(_sendBuffer);
 	resetBytesSent();
 	clearRequest();
 	_config = NULL;

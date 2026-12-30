@@ -153,8 +153,7 @@ bool HTTPRequestParser::parseChunkedBody(const std::string &buffer, size_t bodyS
 		DEBUG_OUT << "Request chunked not complete yet." << std::endl;
 		return false;
 	}
-	std::string rawBody = buffer.substr(bodyStart, requestEnd - bodyStart); //Obtenemos la subcadena del body de la peticion, ya que hemos comprobado que hemos recibido todo el body. Y lo guardamos/parseamos en el objeto HTTPRequest del cliente.
-	body = cleanChunkedBody(rawBody); //Parseamos el body de la peticion y lo guardamos en el objeto HTTPRequest del cliente. (el body es un string).
+	cleanChunkedBody(buffer, bodyStart, requestEnd, body); //Ya hemos recibido todo el body: lo decodificamos directamente del buffer a body, sin copias intermedias.
 	return true;
 }
 
@@ -292,32 +291,33 @@ size_t HTTPRequestParser::getChunkedRequestEnd(const std::string &buffer, size_t
 /**
  * Cleans the chunked body of an HTTP request by removing the chunk size lines and the final zero-length chunk.
  * 
- * rawBody: The raw chunked body string to clean.
- * @return The cleaned body string.
+ * buffer: The buffer containing the raw HTTP request string.
+ * bodyStart: The position in the buffer where the chunked body starts.
+ * requestEnd: The position in the buffer where the request ends. Nothing beyond it is read.
+ * body: The cleaned body string. Its previous content is replaced by this function.
  * @throws HTTPException if the request is malformed.
  */
-std::string HTTPRequestParser::cleanChunkedBody(const std::string& rawBody)
+void HTTPRequestParser::cleanChunkedBody(const std::string &buffer, size_t bodyStart, size_t requestEnd, std::string &body)
 {
-	std::string cleanedBody;
-	size_t pos = 0;
+	body.clear();
+	size_t pos = bodyStart;
 	while (true)
 	{
-		size_t lineEnd = rawBody.find("\r\n", pos);
-		if (lineEnd == std::string::npos)
+		size_t lineEnd = buffer.find("\r\n", pos);
+		if (lineEnd == std::string::npos || lineEnd >= requestEnd) //No debemos pasar de requestEnd: detras puede haber otra peticion.
 			throw HTTPException(BAD_REQUEST, true);
-		std::string chunkSizeStr = rawBody.substr(pos, lineEnd - pos);
+		std::string chunkSizeStr = buffer.substr(pos, lineEnd - pos);
 		size_t chunkSize = 0;
 		if (!stringUtils::parseSizeT(chunkSizeStr, chunkSize, 16)) //Parseamos el tamaño del chunk en hexadecimal. Si no se puede parsear, lanzamos una excepción
 			throw HTTPException(BAD_REQUEST, true);
 		if (chunkSize == 0) // Si el tamaño del chunk es 0, significa que hemos llegado al final del body chunked.
 			break;
 		pos = lineEnd + 2;
-		if (chunkSize > rawBody.size() - pos) //Si el chunk data no está completo, lanzamos una excepción indicando que la petición es incorrecta.
+		if (chunkSize > requestEnd - pos) //Si el chunk data no está completo, lanzamos una excepción indicando que la petición es incorrecta.
 			throw HTTPException(BAD_REQUEST, true);
-		cleanedBody.append(rawBody.substr(pos, chunkSize)); //Añadimos el chunk data al cleanedBody.
+		body.append(buffer, pos, chunkSize); //Añadimos el chunk data directamente al body.
 		pos += chunkSize + 2; //Avanzamos la posición al final del chunk data más los 2 bytes del \r\n del final del chunk.
 	}
-	return cleanedBody;
 }
 
 /**

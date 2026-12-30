@@ -26,7 +26,7 @@ public:
 	void handleDuplicateHeader(HTTPRequest &request, const std::string &key, std::string &value);
 	size_t getContentLengthRequestEnd(const std::string &buffer, size_t bodyStart, size_t bodyLength);
 	size_t getChunkedRequestEnd(const std::string &buffer, size_t bodyStart, const size_t maxBodySize);
-	std::string cleanChunkedBody(const std::string& rawBody);
+	void cleanChunkedBody(const std::string &buffer, size_t bodyStart, size_t requestEnd, std::string &body);
 };
 
 #endif
