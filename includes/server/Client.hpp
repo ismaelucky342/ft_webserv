@@ -23,6 +23,7 @@ class Client
 private:
 	//Info del poropio cliente.
 	int _fd;
+	std::string _remoteAddr; // IP del cliente en texto, obtenida en accept(). Se usa para el REMOTE_ADDR del CGI.
 	ServerSocket &_serverSocket; //La referencia al serversocker al que pertenece el cliente. Esto es necesario para poder acceder a la configuracion del server desde el cliente, por ejemplo para obtener el root o el error_page.
 	std::string _recvBuffer;
 	bool _keepAlive;
@@ -38,12 +39,13 @@ private:
 	Client &operator=(const Client &other);
 
 public:
-	Client(int clientFd, ServerSocket &serverSocket);
+	Client(int clientFd, const std::string &remoteAddr, ServerSocket &serverSocket);
 	Client(const Client &other);
 	~Client();
 
 	// Getters
 	int getFd() const;
+	const std::string &getRemoteAddr() const;
 	ServerSocket &getServerSocket() const;
 
 	std::string &getRecvBuffer();

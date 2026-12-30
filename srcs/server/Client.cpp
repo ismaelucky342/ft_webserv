@@ -19,10 +19,11 @@
  * Constructor for the Client class.
  * 
  * @param clientFd The file descriptor for the client socket.
+ * @param remoteAddr The IP address of the client, as text.
  * @param serverSocket The server socket to which the client is connected.
  */
-Client::Client(int clientFd, ServerSocket &serverSocket)
-	: _fd(clientFd), _serverSocket(serverSocket), _keepAlive(false), _lastActivity(time(NULL)),
+Client::Client(int clientFd, const std::string &remoteAddr, ServerSocket &serverSocket)
+	: _fd(clientFd), _remoteAddr(remoteAddr), _serverSocket(serverSocket), _keepAlive(false), _lastActivity(time(NULL)),
 		_bytesSent(0), _fileFd(-1), _fileBytesRemaining(0), _config(NULL)
 {
 	DEBUG_OUT << BOLD_GREEN << "Client constructor called " << this << RESET << std::endl;
@@ -36,7 +37,7 @@ Client::Client(int clientFd, ServerSocket &serverSocket)
  * @warning: It's used to create a new Client object while we add new clients to de clienst map in the Server class. Be careful when using this constructor in other contexts, It can lead to double closing of the same socket. Use the constructor with caution and ensure that the socket is managed properly to avoid resource leaks or undefined behavior.
  */
 Client::Client(const Client &other)
-	: _fd(other._fd), _serverSocket(other._serverSocket), _recvBuffer(other._recvBuffer), _keepAlive(other._keepAlive),
+	: _fd(other._fd), _remoteAddr(other._remoteAddr), _serverSocket(other._serverSocket), _recvBuffer(other._recvBuffer), _keepAlive(other._keepAlive),
 	  _lastActivity(other._lastActivity), _sendBuffer(other._sendBuffer), _bytesSent(other._bytesSent),
 	   _fileFd(other._fileFd), _fileBytesRemaining(other._fileBytesRemaining), _request(other._request),
 	   _config(other._config)
@@ -83,6 +84,16 @@ Client::~Client()
 int Client::getFd() const
 {
 	return _fd;
+}
+
+/**
+ * Gets the IP address of the client.
+ * 
+ * @return The IP address as text.
+ */
+const std::string &Client::getRemoteAddr() const
+{
+	return _remoteAddr;
 }
 
 /**

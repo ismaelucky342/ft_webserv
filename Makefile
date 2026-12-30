@@ -21,6 +21,7 @@ CUT			=	\033[K
 SRC_FILES	=	main.cpp \
 				stringUtils.cpp \
 				headerUtils.cpp \
+				networkUtils.cpp \
 				pathUtils.cpp \
 				signals.cpp \
 				server/Server.cpp \

@@ -23,13 +23,13 @@
 
 #include "server/Server.hpp"
 #include "debug.hpp"
-#include <arpa/inet.h> // inet_ntoa(), inet_ntop(), inet_pton(), inet_addr()
 #include "http/HTTPException.hpp"
 #include "http/Autoindex.hpp"
 #include "server/constants.hpp"
 #include "colors.hpp"
 #include "stringUtils.hpp"
 #include "pathUtils.hpp"
+#include "networkUtils.hpp"
 #include "signals.hpp"
 #include "server/constants.hpp"
 
@@ -322,11 +322,11 @@ void Server::acceptClient(ServerSocket &serverSocket)
 		return;
 	}
 
-	// Creamos el objeto Client para el cliente que acabamos de aceptar.
-	Client client(clientSocket, serverSocket);
-
 	try
 	{
+		// Creamos el objeto Client para el cliente que acabamos de aceptar, guardando la IP que nos ha dado accept().
+		Client client(clientSocket, networkUtils::ipToString(clientAddr.sin_addr), serverSocket);
+
 		// Insertamos una copia del objeto en el mapa.
 		std::pair<std::map<int, Client>::iterator, bool> result = _clients.insert(std::make_pair(clientSocket, client));
 		if (!result.second)
@@ -342,7 +342,7 @@ void Server::acceptClient(ServerSocket &serverSocket)
 		clientPoll.revents = 0;
 
 		_pollFds.push_back(clientPoll); // lo añadimos en el vector de elementos a escuchar.
-		DEBUG_OUT << "New client connected: " << inet_ntoa(clientAddr.sin_addr) << ":" << ntohs(clientAddr.sin_port) << std::endl; // inet_ntoa convierte la dirección IP del cliente de formato binario a formato de cadena legible. ntohs convierte el puerto del cliente de orden de bytes de red a orden de bytes del host para que se pueda mostrar correctamente.
+		DEBUG_OUT << "New client connected: " << client.getRemoteAddr() << ":" << ntohs(clientAddr.sin_port) << std::endl; // ntohs convierte el puerto del cliente de orden de bytes de red a orden de bytes del host para que se pueda mostrar correctamente.
 	}
 	catch (...)
 	{
@@ -739,7 +739,7 @@ const Config *Server::isValidConfig(const Config *config, int clientSocket)
 	socklen_t addrLen = sizeof(localAddr);
 	if (getsockname(clientSocket, (struct sockaddr *)&localAddr, &addrLen)< 0)
 		throw HTTPException(INTERNAL_SERVER_ERROR, true);
-	std::string localInterface = inet_ntoa(localAddr.sin_addr);
+	std::string localInterface = networkUtils::ipToString(localAddr.sin_addr);
 	int localPort = ntohs(localAddr.sin_port);
 	DEBUG_OUT << "---------------------------------------------Local interface: " << localInterface << ", Local port: " << localPort << std::endl;
 
@@ -1310,7 +1310,7 @@ bool Server::tryStartCgi(Client &client, const Config *config)
 	cgiRequest.pathInfo = pathInfo;
 	cgiRequest.queryString = request.getQueryString();
 	cgiRequest.serverProtocol = request.getVersion();
-	cgiRequest.remoteAddr = getPeerAddress(client.getFd());
+	cgiRequest.remoteAddr = client.getRemoteAddr();
 	cgiRequest.contentType = request.getHeader("Content-Type");
 	client.getRequest().swapBody(cgiRequest.body); // El body pasa al CGI sin copiarse: a partir de aqui request.getBody() esta vacio.
 	cgiRequest.headers = request.getHeaders();
@@ -1360,21 +1360,6 @@ size_t Server::findCgiExtension(const std::string &path, const std::string &exte
 		pos = path.find(extension, pos + 1);
 	}
 	return std::string::npos;
-}
-
-/**
- * Obtiene la IP del cliente conectado a un socket.
- *
- * @param clientSocket El socket del cliente.
- * @return La IP en texto, o cadena vacia si no se puede obtener.
- */
-std::string Server::getPeerAddress(int clientSocket) const
-{
-	struct sockaddr_in addr;
-	socklen_t addrLen = sizeof(addr);
-	if (getpeername(clientSocket, (struct sockaddr *)&addr, &addrLen) < 0)
-		return "";
-	return inet_ntoa(addr.sin_addr);
 }
 
 /**

@@ -67,7 +67,6 @@ private:
 	void addPollFd(int fd, short events);
 	void removePollFd(int fd);
 	HTTPResponse buildCgiResponse(CgiHandler &cgi);
-	std::string getPeerAddress(int clientSocket) const;
 	size_t findCgiExtension(const std::string &path, const std::string &extension) const;
 	//Response handling
 	HTTPResponse createResponse(HTTPStatus statusCode, const std::string &contentType, const std::string &body);
